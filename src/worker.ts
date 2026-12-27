@@ -32,6 +32,7 @@ interface PendingAuth {
 let pendingAuth: PendingAuth | null = null
 let catalogCache: { items: CatalogItem[]; fetchedAt: number } | null = null
 const problemCache = new Map<string, ProblemDetail>()
+const avatarCache = new Map<string, string>()
 
 interface LeetcodeQuestion {
   questionFrontendId?: string
@@ -239,11 +240,37 @@ async function mcpFor(orca: OrcaWorkerApi): Promise<LeetCodeMcpClient> {
   return client
 }
 
-function parseUserStatus(payload: unknown): AuthStatus {
+async function proxyAvatar(url: string): Promise<string> {
+  if (!url) return ''
+  if (url.startsWith('data:image/')) return url
+  if (avatarCache.has(url)) return avatarCache.get(url) || ''
+  try {
+    const response = await fetch(url, {
+      headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://leetcode.cn/' },
+      signal: AbortSignal.timeout(8000)
+    })
+    const contentType = response.headers.get('content-type')?.split(';')[0] || ''
+    if (!response.ok || !contentType.startsWith('image/')) return ''
+    const buffer = Buffer.from(await response.arrayBuffer())
+    if (buffer.length > 512_000) return ''
+    const dataUrl = `data:${contentType};base64,${buffer.toString('base64')}`
+    avatarCache.set(url, dataUrl)
+    return dataUrl
+  } catch {
+    return ''
+  }
+}
+
+async function parseUserStatus(payload: unknown): Promise<AuthStatus> {
   const record = payload as { status?: { isSignedIn?: boolean; username?: string; avatar?: string } }
   const status = record.status
   if (!status?.isSignedIn) return { signedIn: false, site: 'cn', expired: true }
-  return { signedIn: true, site: 'cn', username: status.username || '', avatar: status.avatar || '' }
+  return {
+    signedIn: true,
+    site: 'cn',
+    username: status.username || '',
+    avatar: await proxyAvatar(status.avatar || '')
+  }
 }
 
 async function authStatus(orca: OrcaWorkerApi): Promise<AuthStatus> {
@@ -251,7 +278,7 @@ async function authStatus(orca: OrcaWorkerApi): Promise<AuthStatus> {
   if (!session) return { signedIn: false, site: 'cn' }
   try {
     const client = await mcpFor(orca)
-    return parseUserStatus(await client.callTool('get_user_status', {}, 25_000))
+    return await parseUserStatus(await client.callTool('get_user_status', {}, 25_000))
   } catch (error) {
     return { signedIn: false, site: 'cn', error: `验证力扣会话失败：${errorText(error)}` }
   }
@@ -264,7 +291,7 @@ async function saveSession(orca: OrcaWorkerApi, raw: string): Promise<AuthStatus
   const client = new LeetCodeMcpClient(session)
   try {
     await client.connect()
-    const status = parseUserStatus(await client.callTool('get_user_status', {}, 25_000))
+    const status = await parseUserStatus(await client.callTool('get_user_status', {}, 25_000))
     if (!status.signedIn) throw new Error('会话已过期或未登录力扣')
     await orca.secrets.set(SECRET_KEY, session)
     activeMcp = { session, client }

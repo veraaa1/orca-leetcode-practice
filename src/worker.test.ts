@@ -78,7 +78,7 @@ test('authenticates through MCP and runs/submits online without non-JSON fields'
       signedIn: true,
       site: 'cn',
       username: 'orca-tester',
-      avatar: 'https://example.com/avatar.png'
+      avatar: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiPjwvc3ZnPg=='
     })
     assert.equal(host.data().secrets['leetcode.session.v1'], validSession)
 

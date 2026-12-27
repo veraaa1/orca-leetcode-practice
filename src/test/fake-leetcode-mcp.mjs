@@ -40,7 +40,7 @@ input.on('line', (line) => {
     let payload
     if (name === 'get_user_status') {
       payload = signedIn
-        ? { status: { isSignedIn: true, username: 'orca-tester', avatar: 'https://example.com/avatar.png' } }
+        ? { status: { isSignedIn: true, username: 'orca-tester', avatar: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiPjwvc3ZnPg==' } }
         : { error: 'Authentication required' }
     } else if (name === 'run_code') {
       payload = {

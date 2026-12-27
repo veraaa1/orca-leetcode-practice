@@ -107,7 +107,45 @@ h3 { font-size: 14px; }
 .progress-card { display: grid; gap: 8px; }
 .progress-track { height: 5px; overflow: hidden; border-radius: 999px; background: var(--orca-muted); }
 .progress-track > span { display: block; height: 100%; border-radius: inherit; background: var(--orca-primary); transition: width .25s ease; }
-.account-card { padding: 10px 12px; }
+.command-nav {
+  position: relative;
+  min-height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 9px 9px 11px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--orca-primary) 22%, var(--orca-border));
+  border-radius: max(11px, var(--orca-radius));
+  background:
+    radial-gradient(circle at 3% 50%, color-mix(in srgb, var(--orca-primary) 14%, transparent), transparent 30%),
+    linear-gradient(135deg, color-mix(in srgb, var(--orca-card) 96%, var(--orca-primary) 4%), var(--orca-card));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent), 0 8px 22px color-mix(in srgb, #000 13%, transparent);
+}
+.command-nav::before { content: ''; position: absolute; inset: 0 12px auto; height: 1px; background: linear-gradient(90deg, transparent, var(--orca-primary), transparent); opacity: .5; }
+.command-nav::after { content: ''; position: absolute; inset: 0; opacity: .12; pointer-events: none; background-image: linear-gradient(color-mix(in srgb, var(--orca-foreground) 20%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--orca-foreground) 20%, transparent) 1px, transparent 1px); background-size: 14px 14px; mask-image: linear-gradient(90deg, #000, transparent 42%, transparent); }
+.command-brand { position: relative; z-index: 1; min-width: 0; display: flex; align-items: center; gap: 9px; }
+.command-emblem { position: relative; width: 31px; height: 31px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--orca-primary) 55%, var(--orca-border)); border-radius: 9px; background: color-mix(in srgb, var(--orca-primary) 10%, transparent); box-shadow: inset 0 0 14px color-mix(in srgb, var(--orca-primary) 12%, transparent); }
+.command-emblem::before { content: ''; position: absolute; inset: 4px; border: 1px solid color-mix(in srgb, var(--orca-primary) 34%, transparent); border-radius: 50%; }
+.command-emblem i { width: 9px; height: 9px; border: 1.5px solid var(--orca-primary); transform: rotate(45deg); box-shadow: 0 0 8px color-mix(in srgb, var(--orca-primary) 60%, transparent); }
+.command-title { min-width: 0; }
+.command-code { display: block; margin-bottom: 1px; color: var(--orca-primary); font: 650 8px/1.2 var(--orca-font-mono), monospace; letter-spacing: .13em; white-space: nowrap; }
+.command-code b { opacity: .55; }
+.command-title h1 { margin: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.02em; white-space: nowrap; }
+.command-actions { position: relative; z-index: 1; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+.nav-icon-btn { width: 27px; height: 27px; display: inline-grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 7px; color: var(--orca-muted-foreground); background: transparent; font-size: 15px; transition: color .16s ease, border-color .16s ease, background .16s ease, transform .08s ease; }
+.nav-icon-btn:hover { color: var(--orca-foreground); border-color: var(--soft-border); background: var(--orca-accent); }
+.nav-icon-btn:active { transform: scale(.93); }
+.nav-icon-btn:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
+.nav-icon-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.nav-icon-btn.is-confirming { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 38%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.nav-divider { width: 1px; height: 19px; margin: 0 2px; background: linear-gradient(transparent, var(--soft-border), transparent); }
+.nav-user { min-width: 0; max-width: 112px; display: flex; align-items: center; gap: 5px; padding: 2px 6px 2px 2px; border: 1px solid var(--soft-border); border-radius: 999px; background: color-mix(in srgb, var(--orca-background) 55%, transparent); }
+.nav-avatar { width: 23px; height: 23px; flex: 0 0 auto; display: grid; place-items: center; overflow: hidden; border: 1px solid color-mix(in srgb, var(--orca-primary) 42%, var(--orca-border)); border-radius: 50%; background: color-mix(in srgb, var(--orca-primary) 14%, var(--orca-muted)); box-shadow: 0 0 10px color-mix(in srgb, var(--orca-primary) 18%, transparent); }
+.nav-avatar img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.nav-avatar.is-fallback { color: var(--orca-primary); font: 700 10px/1 var(--orca-font-mono), monospace; }
+.nav-username { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 10px/1.2 var(--orca-font-sans), sans-serif; }
 
 .login-stage {
   min-height: calc(100vh - 30px);
@@ -493,6 +531,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--soft-border); border-bottom-widt
   #app { padding: 10px; }
   .filters, .shortcut-grid { grid-template-columns: 1fr; }
   .editor-shell { min-height: 310px; }
+  .nav-username { display: none; }
+  .nav-user { padding-right: 2px; }
+  .command-code { letter-spacing: .08em; }
 }
 
 @media (prefers-reduced-motion: reduce) {

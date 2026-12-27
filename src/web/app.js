@@ -440,17 +440,33 @@ function problemListHtml() {
     .join('')
 }
 
+function avatarHtml(auth) {
+  const initial = (auth.username || 'L').slice(0, 1).toUpperCase()
+  if (auth.avatar?.startsWith('data:image/')) {
+    return `<span class="nav-avatar"><img src="${escapeHtml(auth.avatar)}" alt="${escapeHtml(auth.username || '力扣用户')}头像" /></span>`
+  }
+  return `<span class="nav-avatar is-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`
+}
+
 function renderHome() {
   const groups = [...new Set(state.catalog.map((item) => item.group))]
   const sourceText = state.catalogSource === 'live' ? '官方实时题单' : state.catalogSource === 'cache' ? '上次刷新缓存' : '内置快照'
   return `<div class="page">
-    <header class="page-head">
-      <div><div class="eyebrow">LEETCODE HOT 100</div><h1>力扣热题 100</h1><p class="small muted">边写边想，把高频算法变成手感</p></div>
-      <button type="button" class="icon-btn" data-action="refresh-catalog" aria-label="刷新题单" title="从力扣刷新热题 100" ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? '◌' : '↻'}</button>
+    <header class="command-nav">
+      <div class="command-brand">
+        <span class="command-emblem" aria-hidden="true"><i></i></span>
+        <div class="command-title">
+          <span class="command-code">LEETCODE <b>//</b> HOT_100</span>
+          <h1>力扣热题 100</h1>
+        </div>
+      </div>
+      <div class="command-actions">
+        <button type="button" class="nav-icon-btn" data-action="refresh-catalog" aria-label="刷新题单" title="从力扣刷新热题 100" ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? '◌' : '↻'}</button>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <div class="nav-user" title="${escapeHtml(state.auth.username || '已登录力扣')}">${avatarHtml(state.auth)}<span class="nav-username">${escapeHtml(state.auth.username || '已登录')}</span></div>
+        <button type="button" class="nav-icon-btn nav-logout${Date.now() < state.logoutConfirmUntil ? ' is-confirming' : ''}" data-action="logout" aria-label="${Date.now() < state.logoutConfirmUntil ? '确认退出登录' : '退出登录'}" title="${Date.now() < state.logoutConfirmUntil ? '再次点击确认退出' : '退出登录'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M7.1 6.4a8 8 0 1 0 9.8 0"/></svg></button>
+      </div>
     </header>
-    <section class="card account-card">
-      <div class="row row-between"><div><strong>${escapeHtml(state.auth.username || '已登录力扣')}</strong><div class="tiny muted">题目、进度、运行与提交均来自 leetcode.cn 在线服务</div></div><button type="button" class="btn btn-ghost btn-sm" data-action="logout">${Date.now() < state.logoutConfirmUntil ? '确认退出' : '退出登录'}</button></div>
-    </section>
     ${progressSummaryHtml()}
     ${state.catalogNotice ? `<div class="callout callout-warning"><span class="callout-icon">!</span><div><strong>题单提示</strong><span>${escapeHtml(state.catalogNotice)}</span></div></div>` : ''}
     <div class="search-box"><input id="catalog-search" class="input" type="search" placeholder="题号、标题或标签" value="${escapeHtml(state.search)}" aria-label="搜索题目" autocomplete="off" /></div>
