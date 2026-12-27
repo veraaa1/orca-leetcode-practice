@@ -1,0 +1,73 @@
+# 力扣刷题 · LeetCode Practice 2.0
+
+一个运行在 Orca 右侧栏里的在线力扣练习插件。插件不再内置题库、参考解或本地判题器；登录后的题单、题目、题解、运行结果、提交结果和完成进度都来自力扣线上服务。
+
+## 功能
+
+- 首次打开先进入力扣登录页；账号密码只在 `leetcode.cn` 官方页面输入，插件不接收密码。
+- 从官方热题 100 学习计划在线读取题单，支持搜索、难度和专题筛选。
+- 在线读取中文题目、提示、社区题解和 JavaScript / Python 3 参考代码。
+- 算法思路里的 LaTeX 公式会排版为可读数学样式，包括斜体变量、上下标、分数、根号、运算符和多行分段公式。
+- 内置 JavaScript / Python 3 代码编辑器，提供语法高亮、行号、括号与引号补全、块自动缩进、Tab / Shift+Tab、注释切换、撤销、动态补全和快捷模板。
+- 「在线运行」通过 LeetCode MCP 的 `run_code` 在力扣服务端执行，不产生正式提交记录。
+- 「正式提交」通过 `submit_solution` 进入力扣完整隐藏测试并创建提交记录；按钮需要二次确认。
+- 完成进度通过力扣账号在线读取。草稿、所选题目和编辑器设置仍只保存在本机。
+
+## 登录与 LeetCode MCP
+
+插件通过固定版本 `@jinzcdev/leetcode-mcp-server@1.5.1` 的 stdio MCP 服务访问力扣，使用以下工具：
+
+- `get_user_status`：验证登录会话
+- `list_problem_solutions` / `get_problem_solution`：读取线上题解和参考代码
+- `run_code`：线上运行，不产生正式提交
+- `submit_solution`：正式提交完整隐藏测试
+- `get_problem_progress`：读取账号完成进度
+
+首次使用 MCP 时，`npx` 会下载该固定版本到 npm 缓存，因此本机需要 Node.js、npm、网络和可执行的 `npx`。可用 `LEETCODE_MCP_NPX` 指定 `npx` 路径。
+
+力扣没有公开的 OAuth 或密码登录接口，因此登录采用浏览器授权流程：
+
+1. 在插件中点击「打开力扣登录页」，在力扣官方页面登录。
+2. 安装并加载 `companion/leetcode-autofill-extension` 扩展。
+3. 点击浏览器工具栏中的扩展图标，再点击「同步登录到 Orca」。扩展只读取 `leetcode.cn` 的 `LEETCODE_SESSION`，写入剪贴板供一次用户点击导入。
+4. 回到插件，点击「从剪贴板验证并登录」。worker 先通过 MCP 验证，再把会话保存到 Orca 加密 secrets；导入成功后清空剪贴板。
+
+也可以在登录页展开高级输入框，手动粘贴 `LEETCODE_SESSION` 值。会话属于账号凭据，不应发送到聊天、写入仓库或提交到日志。
+
+## 自动填入力扣编辑器（可选）
+
+同一配套扩展还可以在跳转后自动填入代码：
+
+1. 在 `chrome://extensions` 或 `edge://extensions` 打开开发者模式。
+2. 点击「加载已解压的扩展程序」，选择 `companion/leetcode-autofill-extension`。
+3. 在练习页点击「复制代码并去力扣测试」。
+
+扩展只响应带 `#orca-autofill=javascript` 或 `#orca-autofill=python3` 的力扣题目页，读取一次剪贴板并填写 Monaco 编辑器。它不会自动提交。未安装扩展时，代码仍会复制到剪贴板，可以手动粘贴。
+
+## 权限与隐私
+
+- `storage:own`：保存编辑器草稿、面板状态和会话内在线缓存。
+- `secrets:own`：通过 Orca 加密 secrets 保存 `LEETCODE_SESSION`。
+- `trusted-worker`：启动本机 MCP 子进程并通过 stdio 通信。
+- 扩展权限仅涉及 `leetcode.cn` / `leetcode.com` 的题目页、剪贴板和 `leetcode.cn` 会话 Cookie。
+
+插件不会自动点击「正式提交」。提交属于有外部副作用的操作，每次都需要在界面中二次确认。
+
+## 开发检查
+
+```sh
+npm install
+npm run typecheck
+/Applications/Orca.app/Contents/Resources/bin/orca plugin test . --json
+/Applications/Orca.app/Contents/Resources/bin/orca plugin validate . --json
+```
+
+自动化测试使用本地 fake MCP 子进程验证登录、`run_code`、`submit_solution`、进度和解析逻辑，不访问真实账号；真实 MCP 协议另以公开工具握手验证。
+
+## 线上来源与限制
+
+- 题单：`https://leetcode.cn/studyplan/top-100-liked/`
+- 题目正文与代码模板：力扣中国站公开 GraphQL 接口
+- 题解、运行、提交和进度：LeetCode MCP 调用的力扣线上接口
+- 社区 MCP 和力扣内部接口不是官方稳定协议；力扣改版、Cookie 过期或 MCP 发布新版本时可能需要更新适配。
+

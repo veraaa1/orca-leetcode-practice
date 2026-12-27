@@ -1,0 +1,564 @@
+import type { OrcaWorkerApi } from 'orca/worker'
+import { LeetCodeMcpClient } from './mcp'
+import type {
+  AuthStatus,
+  CatalogResponse,
+  Language,
+  ProblemDetail,
+  ProgressEntry,
+  RunCaseResult,
+  RunResult
+} from './protocol'
+import type { CatalogItem, LearningMaterial, ProblemMetadata } from './types'
+
+const SECRET_KEY = 'leetcode.session.v1'
+const GRAPHQL_URL = 'https://leetcode.cn/graphql/'
+const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
+const ONLINE_RUN_TIMEOUT_MS = 108_000
+
+let activeMcp: { session: string; client: LeetCodeMcpClient } | null = null
+let catalogCache: { items: CatalogItem[]; fetchedAt: number } | null = null
+const problemCache = new Map<string, ProblemDetail>()
+
+interface LeetcodeQuestion {
+  questionFrontendId?: string
+  translatedTitle?: string
+  title?: string
+  titleSlug: string
+  translatedContent?: string
+  content?: string
+  difficulty?: string
+  hints?: string[]
+  topicTags?: Array<{ name?: string; nameTranslated?: string }>
+  codeSnippets?: Array<{ langSlug?: string; code?: string }>
+  metaData?: string
+}
+
+interface SolutionArticleSummary {
+  slug?: string
+  canSee?: boolean
+  topic?: { id?: string | number }
+}
+
+interface SolutionArticleDetail {
+  title?: string
+  content?: string
+  slug?: string
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function jsonValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function decodeEntities(value: string): string {
+  const named: Record<string, string> = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', le: '≤', ge: '≥', ne: '≠',
+    times: '×', divide: '÷', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’'
+  }
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : ''
+    })
+    .replace(/&#(\d+);/g, (_, number: string) => {
+      const code = Number(number)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : ''
+    })
+    .replace(/&([a-z]+);/gi, (entity, name: string) => named[name.toLowerCase()] ?? entity)
+}
+
+function htmlToMarkdown(html: string): string {
+  const value = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<img[^>]*alt="([^"]*)"[^>]*src="([^"]*)"[^>]*>/gi, '![$1]($2)')
+    .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, body: string) => {
+      const text = decodeEntities(body.replace(/<[^>]+>/g, '')).trim()
+      return `\n\n\`\`\`text\n${text}\n\`\`\`\n\n`
+    })
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, body: string) => `\`${decodeEntities(body.replace(/<[^>]+>/g, '')).trim()}\``)
+    .replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
+    .replace(/<(em|i)[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*')
+    .replace(/<sup[^>]*>([\s\S]*?)<\/sup>/gi, '^($1)')
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<\/li>/gi, '')
+    .replace(/<h[1-6][^>]*>/gi, '\n\n### ')
+    .replace(/<\/h[1-6]>/gi, '\n\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<\/(?:div|section|table|thead|tbody|tr)>/gi, '\n')
+    .replace(/<\/(?:td|th)>/gi, ' | ')
+    .replace(/<[^>]+>/g, '')
+  return decodeEntities(value)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^[ \t]+|[ \t]+$/gm, '')
+    .trim()
+}
+
+function extractJsonAfter(html: string, marker: string): unknown {
+  const markerIndex = html.indexOf(marker)
+  if (markerIndex < 0) throw new Error('力扣页面中没有找到热题数据')
+  const start = markerIndex + marker.length
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = start; index < html.length; index++) {
+    const character = html[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (character === '\\') escaped = true
+      else if (character === '"') inString = false
+      continue
+    }
+    if (character === '"') inString = true
+    else if (character === '[' || character === '{') depth++
+    else if (character === ']' || character === '}') {
+      depth--
+      if (depth === 0) return JSON.parse(html.slice(start, index + 1))
+    }
+  }
+  throw new Error('热题数据格式不完整')
+}
+
+async function fetchTop100(): Promise<CatalogItem[]> {
+  const response = await fetch(STUDY_PLAN_URL, {
+    headers: { 'user-agent': 'Mozilla/5.0', accept: 'text/html,application/xhtml+xml' },
+    signal: AbortSignal.timeout(20_000)
+  })
+  if (!response.ok) throw new Error(`力扣页面返回 HTTP ${response.status}`)
+  const groups = extractJsonAfter(await response.text(), '"planSubGroups":') as Array<{
+    name: string
+    questions: Array<{
+      questionFrontendId: string
+      titleSlug: string
+      translatedTitle?: string
+      title?: string
+      difficulty?: string
+      topicTags?: Array<{ nameTranslated?: string; name?: string }>
+    }>
+  }>
+  const items: CatalogItem[] = []
+  groups.forEach((group, groupOrder) => {
+    group.questions.forEach((question) => {
+      items.push({
+        id: String(question.questionFrontendId),
+        slug: question.titleSlug,
+        titleZh: question.translatedTitle || question.title || question.titleSlug,
+        titleEn: question.title || question.titleSlug,
+        difficulty: ({ EASY: 'Easy', MEDIUM: 'Medium', HARD: 'Hard' } as const)[question.difficulty?.toUpperCase() || ''] || 'Medium',
+        group: group.name,
+        groupOrder,
+        order: items.length + 1,
+        tags: (question.topicTags || []).map((tag) => tag.nameTranslated || tag.name || '').filter(Boolean)
+      })
+    })
+  })
+  if (items.length !== 100) throw new Error(`力扣返回了 ${items.length} 道题，预期为 100 道`)
+  return items
+}
+
+function difficultyFromLeetcode(value?: string): CatalogItem['difficulty'] {
+  return ({ EASY: 'Easy', MEDIUM: 'Medium', HARD: 'Hard' } as const)[value?.toUpperCase() || ''] || 'Medium'
+}
+
+async function fetchQuestion(slug: string): Promise<LeetcodeQuestion> {
+  const query = `query questionData($titleSlug: String!) {
+    question(titleSlug: $titleSlug) {
+      questionFrontendId title translatedTitle titleSlug translatedContent difficulty hints
+      topicTags { name slug }
+      codeSnippets { langSlug code }
+      metaData
+    }
+  }`
+  const response = await fetch(GRAPHQL_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: 'https://leetcode.cn',
+      referer: `https://leetcode.cn/problems/${slug}/`,
+      'user-agent': 'Mozilla/5.0'
+    },
+    body: JSON.stringify({ query, variables: { titleSlug: slug } }),
+    signal: AbortSignal.timeout(20_000)
+  })
+  if (!response.ok) throw new Error(`力扣接口返回 HTTP ${response.status}`)
+  const payload = (await response.json()) as { data?: { question?: LeetcodeQuestion }; errors?: Array<{ message?: string }> }
+  if (!payload.data?.question) throw new Error(payload.errors?.[0]?.message || '力扣没有返回题目详情')
+  return payload.data.question
+}
+
+function normalizeSession(raw: string): string {
+  let value = raw.trim()
+  if (value.startsWith('orca-leetcode-session:v1:')) value = value.slice('orca-leetcode-session:v1:'.length).trim()
+  if (value.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(value) as { session?: unknown; leetcodeSession?: unknown }
+      value = String(parsed.session || parsed.leetcodeSession || '').trim()
+    } catch {
+      throw new Error('登录同步内容不是有效的 JSON')
+    }
+  }
+  const cookieMatch = /(?:^|[;\s])LEETCODE_SESSION=([^;\s]+)/.exec(value)
+  if (cookieMatch) value = cookieMatch[1]
+  value = value.replace(/^LEETCODE_SESSION=/, '').trim()
+  if (!value) throw new Error('没有找到 LEETCODE_SESSION 会话')
+  if (value.length < 40 || value.length > 8192 || /[\r\n]/.test(value)) throw new Error('LEETCODE_SESSION 格式不正确')
+  return value
+}
+
+async function storedSession(orca: OrcaWorkerApi): Promise<string | null> {
+  const value = await orca.secrets.get(SECRET_KEY)
+  return value ? normalizeSession(value) : null
+}
+
+async function mcpFor(orca: OrcaWorkerApi): Promise<LeetCodeMcpClient> {
+  const session = await storedSession(orca)
+  if (!session) throw new Error('请先登录力扣')
+  if (activeMcp?.session === session && activeMcp.client.usable) return activeMcp.client
+  activeMcp?.client.close()
+  const client = new LeetCodeMcpClient(session)
+  await client.connect()
+  activeMcp = { session, client }
+  return client
+}
+
+function parseUserStatus(payload: unknown): AuthStatus {
+  const record = payload as { status?: { isSignedIn?: boolean; username?: string; avatar?: string } }
+  const status = record.status
+  if (!status?.isSignedIn) return { signedIn: false, site: 'cn', expired: true }
+  return { signedIn: true, site: 'cn', username: status.username || '', avatar: status.avatar || '' }
+}
+
+async function authStatus(orca: OrcaWorkerApi): Promise<AuthStatus> {
+  const session = await storedSession(orca).catch(() => null)
+  if (!session) return { signedIn: false, site: 'cn' }
+  try {
+    const client = await mcpFor(orca)
+    return parseUserStatus(await client.callTool('get_user_status', {}, 25_000))
+  } catch (error) {
+    return { signedIn: false, site: 'cn', error: `验证力扣会话失败：${errorText(error)}` }
+  }
+}
+
+async function saveSession(orca: OrcaWorkerApi, raw: string): Promise<AuthStatus> {
+  const session = normalizeSession(raw)
+  activeMcp?.client.close()
+  activeMcp = null
+  const client = new LeetCodeMcpClient(session)
+  try {
+    await client.connect()
+    const status = parseUserStatus(await client.callTool('get_user_status', {}, 25_000))
+    if (!status.signedIn) throw new Error('会话已过期或未登录力扣')
+    await orca.secrets.set(SECRET_KEY, session)
+    activeMcp = { session, client }
+    return status
+  } catch (error) {
+    client.close()
+    throw error instanceof Error ? error : new Error(String(error))
+  }
+}
+
+export function extractFencedCode(markdown: string, language: 'javascript' | 'python'): string {
+  const pattern = /```([^\n]*)\n([\s\S]*?)```/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(markdown))) {
+    const info = match[1].toLowerCase()
+    const matches = language === 'javascript'
+      ? /javascript|\bjs\b/.test(info)
+      : /python/.test(info)
+    if (matches && match[2].trim()) return match[2].trim()
+  }
+  return ''
+}
+
+export function explanationFromArticle(article: SolutionArticleDetail): string {
+  const content = (article.content || '')
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/^!\[[^\]]*\]\([^)]*\)\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return `${article.title ? `## ${article.title}\n\n` : ''}${content}`
+}
+
+async function listSolutionArticles(
+  client: LeetCodeMcpClient,
+  slug: string,
+  tag?: 'javascript' | 'python'
+): Promise<SolutionArticleSummary[]> {
+  const payload = (await client.callTool('list_problem_solutions', {
+    questionSlug: slug,
+    limit: 5,
+    orderBy: tag ? 'HOT' : 'DEFAULT',
+    tagSlugs: tag ? [tag] : []
+  }, 25_000)) as { solutionArticles?: { articles?: SolutionArticleSummary[] } }
+  return payload.solutionArticles?.articles || []
+}
+
+async function getSolutionArticle(client: LeetCodeMcpClient, articleSlug: string): Promise<SolutionArticleDetail> {
+  const payload = (await client.callTool('get_problem_solution', { slug: articleSlug }, 25_000)) as {
+    solution?: SolutionArticleDetail
+  }
+  if (!payload.solution) throw new Error('力扣题解内容为空')
+  return payload.solution
+}
+
+async function languageSolution(
+  client: LeetCodeMcpClient,
+  slug: string,
+  language: 'javascript' | 'python'
+): Promise<{ code: string; source: string }> {
+  const articles = (await listSolutionArticles(client, slug, language)).filter((article) => article.canSee !== false && article.slug)
+  for (const summary of articles.slice(0, 3)) {
+    const article = await getSolutionArticle(client, summary.slug!)
+    const code = extractFencedCode(article.content || '', language)
+    if (code) {
+      const topicId = summary.topic?.id ? `/${summary.topic.id}` : ''
+      return { code, source: `https://leetcode.cn/problems/${slug}/solutions${topicId}/${summary.slug}` }
+    }
+  }
+  return { code: '', source: `https://leetcode.cn/problems/${slug}/solutions/` }
+}
+
+async function onlineLearningMaterial(client: LeetCodeMcpClient, slug: string): Promise<LearningMaterial> {
+  const generalArticles = (await listSolutionArticles(client, slug)).filter((article) => article.canSee !== false && article.slug)
+  const general = generalArticles[0]
+  let explanation = '这道题暂时没有可读取的力扣公开题解。'
+  let defaultSource = `https://leetcode.cn/problems/${slug}/solutions/`
+  let generalCode = ''
+  if (general?.slug) {
+    const article = await getSolutionArticle(client, general.slug)
+    explanation = explanationFromArticle(article)
+    generalCode = article.content || ''
+    const topicId = general.topic?.id ? `/${general.topic.id}` : ''
+    defaultSource = `https://leetcode.cn/problems/${slug}/solutions${topicId}/${general.slug}`
+  }
+  let javascript = extractFencedCode(generalCode, 'javascript')
+  let python = extractFencedCode(generalCode, 'python')
+  let source = defaultSource
+  const jobs: Array<Promise<void>> = []
+  if (!javascript) {
+    jobs.push(languageSolution(client, slug, 'javascript').then((result) => {
+      javascript = result.code
+    }))
+  }
+  if (!python) {
+    jobs.push(languageSolution(client, slug, 'python').then((result) => {
+      python = result.code
+    }))
+  }
+  await Promise.allSettled(jobs)
+  if (!javascript && !python) source = defaultSource
+  return { explanation, javascript, python, source }
+}
+
+async function problemDetail(orca: OrcaWorkerApi, slug: string): Promise<ProblemDetail> {
+  const cached = problemCache.get(slug)
+  if (cached) return cached
+  const client = await mcpFor(orca)
+  const question = await fetchQuestion(slug)
+  const snippets = Object.fromEntries((question.codeSnippets || []).map((snippet) => [snippet.langSlug || '', snippet.code || '']))
+  const metadata = question.metaData ? (JSON.parse(question.metaData) as ProblemMetadata) : ({} as ProblemMetadata)
+  const summary = catalogCache?.items.find((item) => item.slug === slug)
+  let learning: LearningMaterial
+  let learningNotice = ''
+  try {
+    learning = await onlineLearningMaterial(client, slug)
+  } catch (error) {
+    learning = {
+      explanation: '力扣题解暂时无法读取。题目描述、编辑器和在线运行仍可使用。',
+      javascript: '',
+      python: '',
+      source: `https://leetcode.cn/problems/${slug}/solutions/`
+    }
+    learningNotice = `题解加载失败：${errorText(error)}`
+  }
+  const detail: ProblemDetail = {
+    id: summary?.id || String(question.questionFrontendId || ''),
+    slug,
+    titleZh: question.translatedTitle || summary?.titleZh || question.title || slug,
+    titleEn: question.title || summary?.titleEn || slug,
+    difficulty: summary?.difficulty || difficultyFromLeetcode(question.difficulty),
+    group: summary?.group || '力扣题库',
+    tags: (question.topicTags || []).map((tag) => tag.name || '').filter(Boolean),
+    statement: htmlToMarkdown(question.translatedContent || ''),
+    hints: question.hints || [],
+    starterJavascript: snippets.javascript || '',
+    starterPython: snippets.python3 || snippets.python || '',
+    metadata,
+    learning,
+    sourceUrl: `https://leetcode.cn/problems/${slug}/`,
+    loadedFrom: 'live',
+    notice: learningNotice || undefined
+  }
+  problemCache.set(slug, detail)
+  return detail
+}
+
+function durationMilliseconds(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value)
+  const match = /(\d+(?:\.\d+)?)\s*ms/i.exec(String(value || ''))
+  return match ? Math.round(Number(match[1])) : 0
+}
+
+export function normalizeOnlineResult(payload: unknown, judge: 'run' | 'submit'): RunResult {
+  const record = payload as Record<string, unknown>
+  const check = (record.check && typeof record.check === 'object' ? record.check : record) as Record<string, unknown>
+  const statusCode = Number(check.status_code)
+  const compare = typeof check.compare_result === 'string' ? check.compare_result : ''
+  const passed =
+    check.correct_answer === true ||
+    statusCode === 10 ||
+    (compare.length > 0 && /^1+$/.test(compare) && check.run_success !== false)
+  const expected = check.expected_code_answer ?? check.expected_output ?? check.expected_code_output
+  const actual = check.code_answer ?? check.std_output_list ?? check.full_code_output
+  const total = Math.max(1, Number(check.total_testcases) || (Array.isArray(expected) ? expected.length : 1))
+  const passedCount = Number.isFinite(Number(check.total_correct))
+    ? Number(check.total_correct)
+    : passed
+      ? total
+      : 0
+  const runtime = check.runtime ?? check.status_runtime
+  const memory = check.memory
+  const status = String(check.status_msg || check.state || (passed ? 'Accepted' : 'Finished'))
+  const runError = check.compile_error || check.runtime_error || check.error
+  const caseResult: RunCaseResult = {
+    index: 0,
+    input: judge === 'submit' ? '力扣线上正式提交 · 完整隐藏测试集' : '力扣线上运行 · 服务端测试输入',
+    expected,
+    actual,
+    passed,
+    error: runError ? String(runError) : undefined
+  }
+  return {
+    passed,
+    passedCount,
+    total,
+    durationMs: durationMilliseconds(runtime),
+    cases: [caseResult],
+    message: status,
+    stderr: check.std_output ? String(check.std_output) : undefined,
+    judge,
+    source: 'leetcode-online',
+    runtime: runtime == null ? undefined : String(runtime),
+    memory: memory == null ? undefined : String(memory),
+    status
+  }
+}
+
+async function officialProgress(client: LeetCodeMcpClient): Promise<Record<string, ProgressEntry>> {
+  const payload = (await client.callTool('get_problem_progress', { offset: 0, limit: 200 }, 30_000)) as {
+    questions?: { questions?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>
+  }
+  const questions = Array.isArray(payload.questions)
+    ? payload.questions
+    : Array.isArray(payload.questions?.questions)
+      ? payload.questions.questions
+      : []
+  const progress: Record<string, ProgressEntry> = {}
+  for (const question of questions) {
+    const slug = String(question.titleSlug || '')
+    if (!slug) continue
+    const passed = String(question.questionStatus || '').toUpperCase() === 'SOLVED'
+    const submittedAt = Number(question.lastSubmittedAt)
+    progress[slug] = {
+      attempts: Number(question.numSubmitted) || 0,
+      passed,
+      passedCount: passed ? 1 : 0,
+      total: 1,
+      updatedAt: Number.isFinite(submittedAt) ? (submittedAt > 10_000_000_000 ? submittedAt : submittedAt * 1000) : Date.now()
+    }
+  }
+  return progress
+}
+
+function validateRunInput(input: { slug: string; language: Language; code: string }): void {
+  if (!/^[a-z0-9-]+$/.test(input.slug)) throw new Error('题目标识不正确')
+  if (input.language !== 'javascript' && input.language !== 'python') throw new Error('只支持 JavaScript 和 Python 3')
+  if (!input.code.trim()) throw new Error('请先编写代码')
+  if (input.code.length > 200_000) throw new Error('代码超过 200 KB')
+}
+
+async function runOnline(orca: OrcaWorkerApi, input: { slug: string; language: Language; code: string }, judge: 'run' | 'submit'): Promise<RunResult> {
+  validateRunInput(input)
+  const client = await mcpFor(orca)
+  const toolArgs = {
+    titleSlug: input.slug,
+    lang: input.language === 'python' ? 'python3' : 'javascript',
+    typedCode: input.code,
+    timeoutMs: ONLINE_RUN_TIMEOUT_MS,
+    pollIntervalMs: 1000
+  }
+  const payload = judge === 'submit'
+    ? await client.callTool('submit_solution', toolArgs, ONLINE_RUN_TIMEOUT_MS + 8000)
+    : await client.callTool('run_code', toolArgs, ONLINE_RUN_TIMEOUT_MS + 8000)
+  const result = jsonValue(normalizeOnlineResult(payload, judge))
+  if (judge === 'submit' && result.passed) {
+    try {
+      orca.panels.post('progress.changed', { progress: await officialProgress(client) })
+    } catch {
+      // The submission result is still valid if progress refresh is temporarily unavailable.
+    }
+  }
+  return result
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  orca.panels.handle('auth.status', async () => authStatus(orca))
+
+  orca.panels.handle('auth.save', async ({ session }) => saveSession(orca, session))
+
+  orca.panels.handle('auth.logout', async () => {
+    activeMcp?.client.close()
+    activeMcp = null
+    await orca.secrets.delete(SECRET_KEY)
+    catalogCache = null
+    problemCache.clear()
+    return { ok: true } as const
+  })
+
+  orca.panels.handle('catalog.list', async () => {
+    if (catalogCache && Date.now() - catalogCache.fetchedAt < 5 * 60_000) {
+      return { items: catalogCache.items, source: 'cache', fetchedAt: catalogCache.fetchedAt } satisfies CatalogResponse
+    }
+    const items = await fetchTop100()
+    catalogCache = { items, fetchedAt: Date.now() }
+    return { items, source: 'live', fetchedAt: catalogCache.fetchedAt } satisfies CatalogResponse
+  })
+
+  orca.panels.handle('catalog.refresh', async () => {
+    try {
+      const items = await fetchTop100()
+      catalogCache = { items, fetchedAt: Date.now() }
+      return { items, source: 'live', fetchedAt: catalogCache.fetchedAt } satisfies CatalogResponse
+    } catch (error) {
+      if (catalogCache) {
+        return {
+          items: catalogCache.items,
+          source: 'cache',
+          fetchedAt: catalogCache.fetchedAt,
+          notice: `刷新失败，继续使用本次会话已获取的题单：${errorText(error)}`
+        } satisfies CatalogResponse
+      }
+      throw error
+    }
+  })
+
+  orca.panels.handle('problem.get', async ({ slug }) => jsonValue(await problemDetail(orca, slug)))
+
+  orca.panels.handle('progress.list', async () => officialProgress(await mcpFor(orca)))
+
+  orca.panels.handle('practice.run', async (input) => runOnline(orca, input, 'run'))
+
+  orca.panels.handle('practice.submit', async (input) => runOnline(orca, input, 'submit'))
+
+  orca.log('LeetCode Practice 2.0 ready: online catalog, solutions, run, and submit via LeetCode MCP.')
+}
+
+export async function deactivate(): Promise<void> {
+  activeMcp?.client.close()
+  activeMcp = null
+}

@@ -1,0 +1,1041 @@
+import {
+  completionsFor,
+  highlightCode,
+  insertCompletion,
+  removePairBackspace,
+  toggleComment,
+  transformEnter,
+  transformPair,
+  transformTab,
+  wordBeforeCaret
+} from './editor.js'
+import { renderMarkdown } from './markdown.js'
+
+const WEB_STATE_KEY = 'web.panel.state.v2'
+const app = document.getElementById('app')
+const toastElement = document.getElementById('toast')
+
+const state = {
+  auth: { checking: true, signedIn: false, site: 'cn' },
+  loginBusy: false,
+  loginError: '',
+  loginNotice: '',
+  sessionInput: '',
+  logoutConfirmUntil: 0,
+  catalog: [],
+  catalogSource: 'bundled',
+  catalogFetchedAt: null,
+  catalogNotice: '',
+  catalogLoading: true,
+  refreshing: false,
+  progress: {},
+  details: {},
+  selectedSlug: '',
+  activeTab: 'practice',
+  practiceLanguage: 'javascript',
+  referenceLanguage: 'javascript',
+  drafts: {},
+  search: '',
+  difficulty: 'all',
+  group: 'all',
+  loadingSlug: '',
+  running: false,
+  submitting: false,
+  submitConfirmUntil: 0,
+  runResults: {},
+  notice: '',
+  showHints: false,
+  showQuickHints: true,
+  completion: null,
+  resetConfirmUntil: 0,
+  updatedAt: Date.now()
+}
+
+let toastTimer = 0
+let saveTimer = 0
+let renderFrame = 0
+let composing = false
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function toast(message) {
+  clearTimeout(toastTimer)
+  toastElement.textContent = message
+  toastElement.classList.add('show')
+  toastTimer = window.setTimeout(() => toastElement.classList.remove('show'), 2400)
+}
+
+function difficultyLabel(value) {
+  return value === 'Easy' ? '简单' : value === 'Hard' ? '困难' : '中等'
+}
+
+function languageLabel(value) {
+  return value === 'python' ? 'Python 3' : 'JavaScript'
+}
+
+function draftKey(slug, language) {
+  return `${slug}:${language}`
+}
+
+function persistedSnapshot() {
+  return {
+    selectedSlug: state.selectedSlug,
+    activeTab: state.activeTab,
+    practiceLanguage: state.practiceLanguage,
+    referenceLanguage: state.referenceLanguage,
+    drafts: state.drafts,
+    updatedAt: state.updatedAt
+  }
+}
+
+function persistState(delay = 180) {
+  state.updatedAt = Date.now()
+  const snapshot = persistedSnapshot()
+  try {
+    localStorage.setItem(WEB_STATE_KEY, JSON.stringify(snapshot))
+  } catch {
+    // Plugin storage remains the durable copy.
+  }
+  clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    void orca.storage.set(WEB_STATE_KEY, snapshot).catch(() => {})
+  }, delay)
+}
+
+function readLocalState() {
+  try {
+    return JSON.parse(localStorage.getItem(WEB_STATE_KEY) || 'null')
+  } catch {
+    return null
+  }
+}
+
+function applyPersisted(value) {
+  if (!value || typeof value !== 'object') return
+  if (typeof value.selectedSlug === 'string') state.selectedSlug = value.selectedSlug
+  if (['problem', 'idea', 'solution', 'practice'].includes(value.activeTab)) state.activeTab = value.activeTab
+  if (['javascript', 'python'].includes(value.practiceLanguage)) state.practiceLanguage = value.practiceLanguage
+  if (['javascript', 'python'].includes(value.referenceLanguage)) state.referenceLanguage = value.referenceLanguage
+  if (value.drafts && typeof value.drafts === 'object' && !Array.isArray(value.drafts)) {
+    state.drafts = { ...value.drafts, ...state.drafts }
+  }
+  state.updatedAt = Number(value.updatedAt) || state.updatedAt
+}
+
+async function restoreState() {
+  const local = readLocalState()
+  let stored = null
+  try {
+    stored = await orca.storage.get(WEB_STATE_KEY)
+  } catch {
+    // Local storage can still restore the panel when plugin storage is unavailable.
+  }
+  const newer = Number(stored?.updatedAt || 0) >= Number(local?.updatedAt || 0) ? stored : local
+  applyPersisted(newer)
+
+  try {
+    const legacyDrafts = await orca.storage.get('drafts.v1')
+    if (legacyDrafts && typeof legacyDrafts === 'object' && !Array.isArray(legacyDrafts)) {
+      for (const [key, value] of Object.entries(legacyDrafts)) {
+        if (typeof value === 'string' && state.drafts[key] === undefined) state.drafts[key] = value
+      }
+    }
+  } catch {
+    // Legacy components-panel drafts are optional.
+  }
+}
+
+async function request(name, input, options) {
+  return orca.plugin.request(name, input, options)
+}
+
+function selectedDetail() {
+  return state.details[state.selectedSlug] || null
+}
+
+function starterFor(detail, language) {
+  return language === 'python' ? detail.starterPython : detail.starterJavascript
+}
+
+function currentCode(detail, language = state.practiceLanguage) {
+  return state.drafts[draftKey(detail.slug, language)] ?? starterFor(detail, language)
+}
+
+function setDraft(detail, language, value) {
+  state.drafts[draftKey(detail.slug, language)] = value
+  persistState()
+}
+
+function syncEditorLayers(editor = document.getElementById('code-editor')) {
+  if (!editor) return
+  const shell = editor.closest('.editor-shell')
+  const highlight = shell?.querySelector('.highlight-layer')
+  const gutter = shell?.querySelector('.line-gutter pre')
+  if (!highlight || !gutter) return
+  const value = editor.value || ' '
+  highlight.innerHTML = `${highlightCode(value, state.practiceLanguage)}\n`
+  const lineCount = editor.value.split('\n').length
+  gutter.textContent = Array.from({ length: lineCount }, (_, index) => String(index + 1)).join('\n')
+  highlight.style.transform = `translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`
+  gutter.style.transform = `translateY(${-editor.scrollTop}px)`
+
+  const status = document.getElementById('editor-position')
+  if (status) {
+    const before = editor.value.slice(0, editor.selectionStart)
+    const line = before.split('\n').length
+    const column = before.length - before.lastIndexOf('\n')
+    status.textContent = `Ln ${line}, Col ${column}`
+  }
+}
+
+function scheduleEditorSync(editor) {
+  cancelAnimationFrame(renderFrame)
+  renderFrame = requestAnimationFrame(() => syncEditorLayers(editor))
+}
+
+function replaceEditorValue(editor, nextValue, selectionStart, selectionEnd = selectionStart) {
+  const oldValue = editor.value
+  let prefix = 0
+  const commonLimit = Math.min(oldValue.length, nextValue.length)
+  while (prefix < commonLimit && oldValue[prefix] === nextValue[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < oldValue.length - prefix &&
+    suffix < nextValue.length - prefix &&
+    oldValue[oldValue.length - 1 - suffix] === nextValue[nextValue.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  editor.setRangeText(
+    nextValue.slice(prefix, nextValue.length - suffix),
+    prefix,
+    oldValue.length - suffix,
+    'preserve'
+  )
+  editor.setSelectionRange(selectionStart, selectionEnd)
+  const detail = selectedDetail()
+  if (detail) setDraft(detail, state.practiceLanguage, editor.value)
+  scheduleEditorSync(editor)
+}
+
+function hideCompletions() {
+  state.completion = null
+  const popover = document.getElementById('completion-popover')
+  if (popover) {
+    popover.hidden = true
+    popover.innerHTML = ''
+  }
+}
+
+function renderCompletionPopover() {
+  const popover = document.getElementById('completion-popover')
+  const completion = state.completion
+  if (!popover) return
+  if (!completion?.items?.length) {
+    popover.hidden = true
+    return
+  }
+  popover.hidden = false
+  popover.innerHTML = completion.items
+    .map((item, index) => {
+      const kind = item.kind === 'snippet' ? 'S' : item.kind === 'problem' ? 'P' : 'K'
+      return `<button type="button" class="completion-item${index === completion.index ? ' active' : ''}" data-action="accept-completion" data-index="${index}" role="option" aria-selected="${index === completion.index}">
+        <span class="completion-kind">${kind}</span>
+        <span><span class="completion-label">${escapeHtml(item.label)}</span><span class="completion-detail">${escapeHtml(item.detail)}</span></span>
+        <span class="completion-key">${index === completion.index ? '↵' : ''}</span>
+      </button>`
+    })
+    .join('')
+  popover.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+}
+
+function showCompletions(editor, showAll = false) {
+  const detail = selectedDetail()
+  if (!detail) return
+  const { start, word } = wordBeforeCaret(editor.value, editor.selectionStart)
+  const items = completionsFor(state.practiceLanguage, word, detail, showAll)
+  if (!items.length) {
+    hideCompletions()
+    return
+  }
+  state.completion = { items, index: 0, start, end: editor.selectionStart }
+  renderCompletionPopover()
+}
+
+function acceptCompletion(index = state.completion?.index ?? 0) {
+  const editor = document.getElementById('code-editor')
+  const completion = state.completion
+  const item = completion?.items?.[index]
+  if (!editor || !completion || !item) return
+  const next = insertCompletion(editor.value, completion.start, editor.selectionStart, item.insert)
+  hideCompletions()
+  replaceEditorValue(editor, next.text, next.caret)
+  editor.focus()
+}
+
+function insertSnippet(label) {
+  const editor = document.getElementById('code-editor')
+  const detail = selectedDetail()
+  if (!editor || !detail) return
+  const item = completionsFor(state.practiceLanguage, '', detail, true).find((entry) => entry.label === label)
+  if (!item) return
+  const next = insertCompletion(editor.value, editor.selectionStart, editor.selectionEnd, item.insert)
+  replaceEditorValue(editor, next.text, next.caret)
+  editor.focus()
+}
+
+function attachEditor() {
+  const editor = document.getElementById('code-editor')
+  if (!editor) return
+  const detail = selectedDetail()
+  if (detail) editor.value = currentCode(detail)
+  syncEditorLayers(editor)
+
+  editor.addEventListener('compositionstart', () => { composing = true })
+  editor.addEventListener('compositionend', () => {
+    composing = false
+    scheduleEditorSync(editor)
+    showCompletions(editor)
+  })
+  editor.addEventListener('input', () => {
+    if (!detail) return
+    setDraft(detail, state.practiceLanguage, editor.value)
+    scheduleEditorSync(editor)
+    if (!composing) showCompletions(editor)
+  })
+  editor.addEventListener('scroll', () => syncEditorLayers(editor), { passive: true })
+  editor.addEventListener('click', () => {
+    hideCompletions()
+    syncEditorLayers(editor)
+  })
+  editor.addEventListener('keyup', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    syncEditorLayers(editor)
+  })
+  editor.addEventListener('keydown', (event) => {
+    const mod = event.metaKey || event.ctrlKey
+
+    if (state.completion?.items?.length && !mod) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        const amount = event.key === 'ArrowDown' ? 1 : -1
+        state.completion.index = (state.completion.index + amount + state.completion.items.length) % state.completion.items.length
+        renderCompletionPopover()
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault()
+        acceptCompletion()
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        hideCompletions()
+        return
+      }
+    }
+
+    if (mod && event.key === ' ') {
+      event.preventDefault()
+      showCompletions(editor, true)
+      return
+    }
+    if (mod && event.key === 'Enter') {
+      event.preventDefault()
+      void runCode()
+      return
+    }
+    if (mod && event.key === '/') {
+      event.preventDefault()
+      const edit = toggleComment(editor.value, editor.selectionStart, editor.selectionEnd, state.practiceLanguage)
+      replaceEditorValue(editor, edit.text, edit.selectionStart, edit.selectionEnd)
+      hideCompletions()
+      return
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      const edit = transformTab(editor.value, editor.selectionStart, editor.selectionEnd, event.shiftKey)
+      replaceEditorValue(editor, edit.text, edit.selectionStart, edit.selectionEnd)
+      hideCompletions()
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      const edit = transformEnter(editor.value, editor.selectionStart, editor.selectionEnd, state.practiceLanguage)
+      replaceEditorValue(editor, edit.text, edit.caret)
+      hideCompletions()
+      return
+    }
+    if (event.key === 'Backspace') {
+      const edit = removePairBackspace(editor.value, editor.selectionStart, editor.selectionEnd)
+      if (edit) {
+        event.preventDefault()
+        replaceEditorValue(editor, edit.text, edit.selectionStart, edit.selectionEnd)
+        hideCompletions()
+      }
+      return
+    }
+    if (!mod && !event.altKey && event.key.length === 1) {
+      const edit = transformPair(editor.value, editor.selectionStart, editor.selectionEnd, event.key, state.practiceLanguage)
+      if (edit) {
+        event.preventDefault()
+        replaceEditorValue(editor, edit.text, edit.selectionStart, edit.selectionEnd)
+        hideCompletions()
+      }
+    }
+  })
+}
+
+function progressSummaryHtml() {
+  const solved = state.catalog.filter((item) => state.progress[item.slug]?.passed).length
+  return `<section class="card progress-card" aria-label="练习进度">
+    <div class="row row-between"><strong>练习进度</strong><span class="small muted">已完成 ${solved} / 100</span></div>
+    <div class="progress-track" aria-label="已完成 ${solved} 题"><span style="width:${solved}%"></span></div>
+    <div class="tiny muted">草稿和进度只保存在这台电脑上</div>
+  </section>`
+}
+
+function filteredCatalog() {
+  const query = state.search.trim().toLowerCase()
+  return state.catalog.filter((item) => {
+    const matchesQuery =
+      !query ||
+      item.titleZh.toLowerCase().includes(query) ||
+      item.titleEn.toLowerCase().includes(query) ||
+      item.id.includes(query) ||
+      item.tags.some((tag) => tag.toLowerCase().includes(query))
+    return matchesQuery && (state.difficulty === 'all' || item.difficulty === state.difficulty) && (state.group === 'all' || item.group === state.group)
+  })
+}
+
+function problemListHtml() {
+  const items = filteredCatalog()
+  if (!items.length) {
+    return '<div class="empty"><strong>没有匹配的题目</strong><span>试试清空搜索词，或切换难度和专题。</span></div>'
+  }
+  return items
+    .map((item) => {
+      const entry = state.progress[item.slug]
+      const difficulty = item.difficulty.toLowerCase()
+      return `<button type="button" class="problem-item${entry?.passed ? ' solved' : ''}" data-action="open-problem" data-slug="${escapeHtml(item.slug)}">
+        <span class="problem-number">${entry?.passed ? '✓' : escapeHtml(item.id)}</span>
+        <span>
+          <span class="problem-title">${escapeHtml(item.titleZh)}</span>
+          <span class="problem-meta">${escapeHtml(item.group)}${entry ? ` · 已练 ${entry.attempts} 次` : ''}</span>
+        </span>
+        <span class="difficulty difficulty-${difficulty}">${difficultyLabel(item.difficulty)}</span>
+      </button>`
+    })
+    .join('')
+}
+
+function renderHome() {
+  const groups = [...new Set(state.catalog.map((item) => item.group))]
+  const sourceText = state.catalogSource === 'live' ? '官方实时题单' : state.catalogSource === 'cache' ? '上次刷新缓存' : '内置快照'
+  return `<div class="page">
+    <header class="page-head">
+      <div><div class="eyebrow">LEETCODE HOT 100</div><h1>力扣热题 100</h1><p class="small muted">边写边想，把高频算法变成手感</p></div>
+      <button type="button" class="icon-btn" data-action="refresh-catalog" aria-label="刷新题单" title="从力扣刷新热题 100" ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? '◌' : '↻'}</button>
+    </header>
+    <section class="card account-card">
+      <div class="row row-between"><div><strong>${escapeHtml(state.auth.username || '已登录力扣')}</strong><div class="tiny muted">题目、进度、运行与提交均来自 leetcode.cn 在线服务</div></div><button type="button" class="btn btn-ghost btn-sm" data-action="logout">${Date.now() < state.logoutConfirmUntil ? '确认退出' : '退出登录'}</button></div>
+    </section>
+    ${progressSummaryHtml()}
+    ${state.catalogNotice ? `<div class="callout callout-warning"><span class="callout-icon">!</span><div><strong>题单提示</strong><span>${escapeHtml(state.catalogNotice)}</span></div></div>` : ''}
+    <div class="search-box"><input id="catalog-search" class="input" type="search" placeholder="题号、标题或标签" value="${escapeHtml(state.search)}" aria-label="搜索题目" autocomplete="off" /></div>
+    <div class="filters">
+      <select id="difficulty-filter" class="select" aria-label="按难度筛选">
+        <option value="all"${state.difficulty === 'all' ? ' selected' : ''}>全部难度</option>
+        <option value="Easy"${state.difficulty === 'Easy' ? ' selected' : ''}>简单</option>
+        <option value="Medium"${state.difficulty === 'Medium' ? ' selected' : ''}>中等</option>
+        <option value="Hard"${state.difficulty === 'Hard' ? ' selected' : ''}>困难</option>
+      </select>
+      <select id="group-filter" class="select" aria-label="按专题筛选">
+        <option value="all"${state.group === 'all' ? ' selected' : ''}>全部专题</option>
+        ${groups.map((group) => `<option value="${escapeHtml(group)}"${state.group === group ? ' selected' : ''}>${escapeHtml(group)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="row row-between small muted"><span>${state.catalogLoading ? '正在载入题单…' : `${filteredCatalog().length} 道题`}</span><span>${sourceText}</span></div>
+    <section id="problem-list" class="problem-list" aria-label="热题列表">${state.catalogLoading ? '<div class="loading-card"><span class="spinner"></span><span>正在载入题目…</span></div>' : problemListHtml()}</section>
+  </div>`
+}
+
+function loginHtml() {
+  if (state.auth.checking) {
+    return `<div class="page login-page"><div class="login-brand"><div class="brand-mark">⌘</div><div><div class="eyebrow">LEETCODE PRACTICE</div><h1>力扣刷题</h1></div></div><div class="card login-card"><div class="loading-card"><span class="spinner"></span><span>正在验证本机保存的力扣登录…</span></div></div></div>`
+  }
+  return `<div class="page login-page">
+    <div class="login-brand"><div class="brand-mark">⌘</div><div><div class="eyebrow">LEETCODE PRACTICE</div><h1>登录力扣</h1><p class="small muted">登录后题库、题解、运行和提交都直接使用力扣线上数据</p></div></div>
+    <section class="card login-card">
+      <div class="login-step"><span>1</span><div><strong>在浏览器打开力扣</strong><p class="small muted">插件不会要求用户名或密码，登录在力扣官方页面完成。</p></div></div>
+      <button type="button" class="btn btn-secondary" data-action="open-leetcode-login">打开力扣登录页 ↗</button>
+      <div class="login-step"><span>2</span><div><strong>登录后同步会话</strong><p class="small muted">安装配套扩展后，点击浏览器工具栏中的 Orca 图标，再点“同步登录到 Orca”。</p></div></div>
+      <button type="button" class="btn btn-primary" data-action="import-clipboard-login" ${state.loginBusy ? 'disabled' : ''}>${state.loginBusy ? '◌ 正在验证…' : '从剪贴板验证并登录'}</button>
+      <details class="advanced-login"><summary>没有配套扩展？粘贴会话值</summary><p class="tiny muted">只粘贴 <code>LEETCODE_SESSION</code> 的值或完整 Cookie 字符串，不要输入密码。</p><textarea id="session-input" class="session-input" rows="4" spellcheck="false" autocomplete="off" placeholder="LEETCODE_SESSION=…">${escapeHtml(state.sessionInput)}</textarea><button type="button" class="btn btn-secondary btn-sm" data-action="save-session-input" ${state.loginBusy ? 'disabled' : ''}>验证并登录</button></details>
+      ${state.loginNotice ? `<div class="callout callout-accent"><span class="callout-icon">…</span><div>${escapeHtml(state.loginNotice)}</div></div>` : ''}
+      ${state.loginError ? `<div class="callout callout-danger"><span class="callout-icon">!</span><div><strong>登录未完成</strong><span>${escapeHtml(state.loginError)}</span></div></div>` : ''}
+    </section>
+    <div class="callout"><span class="callout-icon">i</span><div><strong>凭据如何保存</strong><span>会话值由 Orca 加密 secrets 保存，并交给本机启动的 LeetCode MCP。插件不接入账号密码，也不把凭据提交到本地代码仓库。</span></div></div>
+  </div>`
+}
+
+function problemHeaderHtml(detail) {
+  const difficulty = detail.difficulty.toLowerCase()
+  return `<header class="page problem-head">
+    <button type="button" class="icon-btn" data-action="back-home" aria-label="返回题单" title="返回题单">←</button>
+    <div class="grow">
+      <div class="eyebrow">${escapeHtml(detail.id)} · ${escapeHtml(detail.group)}</div>
+      <h2>${escapeHtml(detail.titleZh)}</h2>
+      <div class="small muted truncate">${escapeHtml(detail.titleEn)}</div>
+      <div class="tag-row" style="margin-top:7px"><span class="difficulty difficulty-${difficulty}">${difficultyLabel(detail.difficulty)}</span>${detail.tags.slice(0, 5).map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div>
+    </div>
+  </header>`
+}
+
+function tabsHtml() {
+  const tabs = [
+    ['problem', '题目'],
+    ['idea', '思路'],
+    ['solution', '题解'],
+    ['practice', '练习']
+  ]
+  return `<div class="tabs" role="tablist" aria-label="题目内容">${tabs.map(([value, label]) => `<button type="button" class="tab-btn" role="tab" aria-selected="${state.activeTab === value}" data-action="select-tab" data-tab="${value}">${label}</button>`).join('')}</div>`
+}
+
+function statementHtml(detail) {
+  return `<section class="card">
+    ${detail.notice ? `<div class="callout callout-warning" style="margin-bottom:10px"><span class="callout-icon">!</span><div><strong>离线可用</strong><span>${escapeHtml(detail.notice)}</span></div></div>` : ''}
+    <article class="markdown">${renderMarkdown(detail.statement || '题目正文为空。')}</article>
+    ${detail.hints.length ? `<div style="margin-top:10px"><button type="button" class="collapse-btn" data-action="toggle-hints" aria-expanded="${state.showHints}"><span>力扣提示（${detail.hints.length}）</span><span>${state.showHints ? '⌃' : '⌄'}</span></button>${state.showHints ? `<div class="hint-list">${detail.hints.map((hint, index) => `<p class="small"><strong>提示 ${index + 1}：</strong>${escapeHtml(hint)}</p>`).join('')}</div>` : ''}</div>` : ''}
+    <div class="row row-between row-wrap small muted" style="margin-top:12px">
+      <span>来自力扣线上数据</span>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="open-external" data-url="${escapeHtml(detail.sourceUrl)}">在力扣打开 ↗</button>
+    </div>
+  </section>`
+}
+
+function ideaHtml(detail) {
+  return `<div class="callout callout-accent"><span class="callout-icon">✦</span><div><strong>先想清楚再写代码</strong><span>先说出状态、每一步的选择和最坏情况，再对照完整分析。</span></div></div>
+    <section class="card"><article class="markdown">${renderMarkdown(detail.learning.explanation || '这道题的思路说明暂不可用。')}</article></section>`
+}
+
+function solutionHtml(detail) {
+  const language = state.referenceLanguage
+  const code = language === 'python' ? detail.learning.python : detail.learning.javascript
+  return `<div class="callout callout-neutral"><span class="callout-icon">◎</span><div><strong>带着问题读题解</strong><span>重点看状态如何更新、循环何时结束，以及边界条件放在哪里。</span></div></div>
+    <section class="card">
+      <div class="ref-toolbar" style="margin-bottom:9px">
+        <select id="reference-language" class="select" aria-label="参考代码语言" style="max-width:150px"><option value="javascript"${language === 'javascript' ? ' selected' : ''}>JavaScript</option><option value="python"${language === 'python' ? ' selected' : ''}>Python 3</option></select>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="copy-reference">复制代码</button>
+      </div>
+      ${code ? `<pre class="ref-code" tabindex="0" aria-label="${escapeHtml(languageLabel(language))} 参考代码"><code>${highlightCode(code, language)}</code></pre>` : `<div class="callout callout-warning"><span class="callout-icon">!</span><div><strong>暂未提取到 ${escapeHtml(languageLabel(language))} 代码</strong><span>可以在力扣原题解中查看完整内容。</span></div></div>`}
+      <div class="row row-between row-wrap small muted" style="margin-top:10px"><span>题解与代码来自力扣线上社区内容</span><div class="row"><button type="button" class="btn btn-ghost btn-sm" data-action="open-external" data-url="${escapeHtml(detail.learning.source)}">查看力扣原题解</button></div></div>
+    </section>`
+}
+
+function jsonHighlight(value) {
+  let text
+  try {
+    text = JSON.stringify(value, null, 2) ?? 'undefined'
+  } catch {
+    text = String(value)
+  }
+  if (text.length > 12_000) text = `${text.slice(0, 12_000)}\n…`
+  return highlightCode(text, 'javascript')
+}
+
+function runResultsHtml(result) {
+  if (!result) return ''
+  const cases = result.cases || []
+  const action = result.judge === 'submit' ? '正式提交' : '在线运行'
+  const meta = [result.message, result.runtime ? `运行时间 ${result.runtime}` : '', result.memory ? `内存 ${result.memory}` : ''].filter(Boolean).join(' · ')
+  return `<div class="run-result" aria-live="polite">
+    <div class="callout callout-${result.passed ? 'success' : 'danger'}"><span class="callout-icon">${result.passed ? '✓' : '!'}</span><div><strong>${escapeHtml(action)}${result.passed ? '通过' : '未通过'}</strong><span>通过 ${result.passedCount} / ${result.total} 项${meta ? ` · ${escapeHtml(meta)}` : ''}</span></div></div>
+    ${cases.map((item) => `<details class="case-card"${item.passed ? '' : ' open'}>
+      <summary><span class="case-status ${item.passed ? 'ok' : 'bad'}">${item.passed ? '✓' : '!'}</span><span>力扣服务端结果 · ${item.passed ? '通过' : '未通过'}</span></summary>
+      <div class="case-body">
+        <div class="tiny muted">输入</div><pre class="result-json">${jsonHighlight(item.input)}</pre>
+        ${item.error ? `<div class="tiny muted">运行错误</div><pre class="error-text">${escapeHtml(item.error)}</pre>` : ''}
+        ${item.passed ? '' : `<div class="tiny muted">期望结果</div><pre class="result-json">${jsonHighlight(item.expected)}</pre><div class="tiny muted">你的结果</div><pre class="result-json">${jsonHighlight(item.actual)}</pre>`}
+      </div>
+    </details>`).join('')}
+    ${result.stderr ? `<details class="case-card"><summary>标准错误输出</summary><div class="case-body"><pre class="error-text">${escapeHtml(result.stderr)}</pre></div></details>` : ''}
+  </div>`
+}
+
+function shortcutsHtml() {
+  const snippets = completionsFor(state.practiceLanguage, '', selectedDetail(), true).filter((item) => item.kind === 'snippet')
+  return `<section class="card shortcuts-card">
+    <div class="row row-between"><h3>编写快捷提示</h3><button type="button" class="btn btn-ghost btn-sm" data-action="toggle-quick-hints" aria-expanded="${state.showQuickHints}">${state.showQuickHints ? '收起' : '展开'}</button></div>
+    ${state.showQuickHints ? `
+      <div class="shortcut-grid">
+        <div class="shortcut-row"><kbd>Tab</kbd><span>缩进 / 补全</span></div>
+        <div class="shortcut-row"><kbd>⇧ Tab</kbd><span>减少缩进</span></div>
+        <div class="shortcut-row"><kbd>${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} /</kbd><span>注释或取消注释</span></div>
+        <div class="shortcut-row"><kbd>${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} Enter</kbd><span>力扣在线运行</span></div>
+        <div class="shortcut-row"><kbd>${navigator.platform.includes('Mac') ? '⌃' : 'Ctrl'} Space</kbd><span>打开代码补全</span></div>
+        <div class="shortcut-row"><kbd>Enter</kbd><span>自动缩进与补全</span></div>
+      </div>
+      <div><div class="tiny muted" style="margin-bottom:6px">点击模板，插入到光标位置</div><div class="snippet-row">${snippets.map((item) => `<button type="button" class="snippet-chip" data-action="insert-snippet" data-snippet="${escapeHtml(item.label)}" title="${escapeHtml(item.detail)}">${escapeHtml(item.label)}</button>`).join('')}</div></div>
+    ` : ''}
+  </section>`
+}
+
+function practiceHtml(detail) {
+  const language = state.practiceLanguage
+  const code = currentCode(detail)
+  const result = state.runResults[`${detail.slug}:${language}`]
+  return `<div class="editor-wrap">
+      <div class="language-row">
+        <select id="practice-language" class="select" aria-label="练习语言"><option value="javascript"${language === 'javascript' ? ' selected' : ''}>JavaScript</option><option value="python"${language === 'python' ? ' selected' : ''}>Python 3</option></select>
+        <div class="row row-wrap"><button type="button" class="btn btn-secondary btn-sm" data-action="reset-draft">恢复初始代码</button><button id="run-button" type="button" class="btn btn-primary btn-sm" data-action="run-code" ${state.running || state.submitting ? 'disabled' : ''}>${state.running ? '◌ 力扣运行中…' : '▶ 在线运行'}</button><button id="submit-button" type="button" class="btn ${Date.now() < state.submitConfirmUntil ? 'btn-danger' : 'btn-secondary'} btn-sm" data-action="submit-code" ${state.running || state.submitting ? 'disabled' : ''}>${state.submitting ? '◌ 提交中…' : Date.now() < state.submitConfirmUntil ? '确认正式提交' : '正式提交'}</button></div>
+      </div>
+      <div class="editor-shell">
+        <div class="line-gutter" aria-hidden="true"><pre>1</pre></div>
+        <div class="editor-area"><pre class="highlight-layer" aria-hidden="true"></pre><textarea id="code-editor" class="code-input" aria-label="${escapeHtml(languageLabel(language))} 代码编辑器" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off">${escapeHtml(code)}</textarea></div>
+        <div id="completion-popover" class="completion-popover" role="listbox" hidden></div>
+      </div>
+      <div class="editor-status"><span><strong>${languageLabel(language)}</strong> · <span id="editor-position">Ln 1, Col 1</span></span><span>输入单词前缀自动提示 · 支持括号补全与智能缩进</span></div>
+    </div>
+    <div class="editor-actions"><button type="button" class="btn btn-secondary btn-sm" data-action="show-completions">＋ 代码提示</button><button type="button" class="btn btn-secondary btn-sm" data-action="copy-and-open-leetcode" title="安装配套扩展后会自动填入代码；未安装时仍会复制代码并打开题目">复制代码并去力扣测试 ↗</button><button type="button" class="btn btn-ghost btn-sm" data-action="toggle-quick-hints">${state.showQuickHints ? '收起快捷提示' : '显示快捷提示'}</button></div>
+    ${state.notice ? `<div class="callout callout-warning"><span class="callout-icon">!</span><div><strong>运行提示</strong><span>${escapeHtml(state.notice)}</span></div></div>` : ''}
+    ${runResultsHtml(result)}
+    ${shortcutsHtml()}`
+}
+
+function renderSelected() {
+  const slug = state.selectedSlug
+  const detail = selectedDetail()
+  if (!detail) {
+    return `<div class="page"><header class="problem-head"><button type="button" class="icon-btn" data-action="back-home" aria-label="返回题单">←</button><div><div class="eyebrow">LOADING PROBLEM</div><h2>正在打开题目</h2></div></header>${state.notice ? `<div class="callout callout-danger"><span class="callout-icon">!</span><div><strong>无法打开</strong><span>${escapeHtml(state.notice)}</span></div></div><button type="button" class="btn btn-secondary" data-action="retry-problem" data-slug="${escapeHtml(slug)}">重试</button>` : ''}${state.loadingSlug === slug ? '<div class="loading-card"><span class="spinner"></span><span>正在获取题目正文与代码模板</span></div>' : ''}</div>`
+  }
+  let content = ''
+  if (state.activeTab === 'problem') content = statementHtml(detail)
+  else if (state.activeTab === 'idea') content = ideaHtml(detail)
+  else if (state.activeTab === 'solution') content = solutionHtml(detail)
+  else content = practiceHtml(detail)
+  return `<div class="page">${problemHeaderHtml(detail)}${tabsHtml()}${content}</div>`
+}
+
+function render({ keepScroll = true } = {}) {
+  const previousScroll = keepScroll ? app.scrollTop : 0
+  hideCompletions()
+  app.innerHTML = !state.auth.signedIn ? loginHtml() : state.selectedSlug ? renderSelected() : renderHome()
+  app.scrollTop = previousScroll
+  attachEditor()
+}
+
+function renderCatalogResults() {
+  const list = document.getElementById('problem-list')
+  if (list) list.innerHTML = problemListHtml()
+  const counter = document.querySelector('.row.row-between.small.muted')
+  if (counter) counter.firstElementChild.textContent = `${filteredCatalog().length} 道题`
+}
+
+async function enterSignedInState(auth) {
+  state.auth = auth
+  state.loginBusy = false
+  state.loginError = ''
+  state.loginNotice = ''
+  state.sessionInput = ''
+  persistState()
+  await Promise.allSettled([loadCatalog(), loadProgress()])
+  render({ keepScroll: false })
+  if (state.selectedSlug && !state.details[state.selectedSlug]) void loadProblem(state.selectedSlug)
+}
+
+async function saveSession(session) {
+  if (!session || !session.trim()) {
+    state.loginError = '请先同步或粘贴力扣登录会话'
+    render()
+    return
+  }
+  state.loginBusy = true
+  state.loginError = ''
+  state.loginNotice = '正在连接 LeetCode MCP 并验证会话…'
+  render()
+  try {
+    const auth = await request('auth.save', { session }, { timeoutMs: 90_000 })
+    if (!auth.signedIn) throw new Error(auth.error || '会话未登录')
+    await enterSignedInState(auth)
+    toast(`已登录力扣：${auth.username || '当前账号'}`)
+  } catch (error) {
+    state.loginBusy = false
+    state.loginNotice = ''
+    state.loginError = `登录失败：${errorMessage(error)}`
+    render()
+  }
+}
+
+async function importClipboardSession() {
+  try {
+    const value = await navigator.clipboard.readText()
+    state.sessionInput = value.trim()
+    await saveSession(value)
+    if (state.auth.signedIn) await navigator.clipboard.writeText('').catch(() => {})
+  } catch (error) {
+    state.loginError = `无法读取剪贴板：${errorMessage(error)}。请使用下方输入框粘贴会话值。`
+    render()
+  }
+}
+
+async function logout() {
+  const now = Date.now()
+  if (now > state.logoutConfirmUntil) {
+    state.logoutConfirmUntil = now + 4000
+    toast('再次点击“确认退出”将删除本机保存的力扣会话')
+    render()
+    return
+  }
+  state.logoutConfirmUntil = 0
+  try {
+    await request('auth.logout')
+  } catch {
+    // The local UI still returns to login if the MCP process was already gone.
+  }
+  state.auth = { checking: false, signedIn: false, site: 'cn' }
+  state.catalog = []
+  state.catalogLoaded = false
+  state.progress = {}
+  state.details = {}
+  render({ keepScroll: false })
+}
+
+async function loadCatalog(force = false) {
+  if (force) {
+    state.refreshing = true
+    state.catalogNotice = ''
+    render()
+  }
+  try {
+    const response = await request(force ? 'catalog.refresh' : 'catalog.list')
+    state.catalog = response.items || []
+    state.catalogSource = response.source || 'bundled'
+    state.catalogFetchedAt = response.fetchedAt || null
+    state.catalogNotice = response.notice || ''
+  } catch (error) {
+    state.catalogNotice = `加载题单失败：${errorMessage(error)}`
+  } finally {
+    state.catalogLoading = false
+    state.refreshing = false
+  }
+}
+
+async function loadProgress() {
+  try {
+    state.progress = await request('progress.list')
+  } catch (error) {
+    toast(`读取进度失败：${errorMessage(error)}`)
+  }
+}
+
+async function loadProblem(slug) {
+  if (!slug) return
+  state.loadingSlug = slug
+  state.notice = ''
+  render()
+  try {
+    const detail = await request('problem.get', { slug }, { timeoutMs: 90_000 })
+    state.details[slug] = detail
+  } catch (error) {
+    state.notice = `加载题目失败：${errorMessage(error)}`
+  } finally {
+    if (state.loadingSlug === slug) state.loadingSlug = ''
+    render()
+  }
+}
+
+function openProblem(slug) {
+  state.selectedSlug = slug
+  state.activeTab = 'practice'
+  state.notice = ''
+  hideCompletions()
+  persistState()
+  if (state.details[slug]) render({ keepScroll: false })
+  else void loadProblem(slug)
+}
+
+function backHome() {
+  state.selectedSlug = ''
+  state.notice = ''
+  hideCompletions()
+  persistState()
+  render({ keepScroll: false })
+}
+
+function resetDraft() {
+  const detail = selectedDetail()
+  const editor = document.getElementById('code-editor')
+  if (!detail || !editor) return
+  const now = Date.now()
+  if (now > state.resetConfirmUntil) {
+    state.resetConfirmUntil = now + 4000
+    toast('再次点击即可恢复初始代码')
+    return
+  }
+  state.resetConfirmUntil = 0
+  const starter = starterFor(detail, state.practiceLanguage)
+  replaceEditorValue(editor, starter, 0)
+  toast('已恢复初始代码')
+}
+
+async function executeOnline(judge) {
+  const detail = selectedDetail()
+  const editor = document.getElementById('code-editor')
+  if (!detail || !editor || state.running || state.submitting) return
+  if (!editor.value.trim()) {
+    state.notice = '请先编写代码，再使用力扣在线服务。'
+    render()
+    return
+  }
+  if (judge === 'submit') {
+    const now = Date.now()
+    if (now > state.submitConfirmUntil) {
+      state.submitConfirmUntil = now + 5000
+      const submitButton = document.getElementById('submit-button')
+      if (submitButton) {
+        submitButton.className = 'btn btn-danger btn-sm'
+        submitButton.textContent = '确认正式提交'
+      }
+      toast('正式提交会产生力扣提交记录；再次点击确认')
+      return
+    }
+    state.submitConfirmUntil = 0
+  }
+  state.running = judge === 'run'
+  state.submitting = judge === 'submit'
+  state.notice = ''
+  hideCompletions()
+  for (const id of ['run-button', 'submit-button']) {
+    const button = document.getElementById(id)
+    if (button) button.disabled = true
+  }
+  const activeButton = document.getElementById(judge === 'run' ? 'run-button' : 'submit-button')
+  if (activeButton) activeButton.textContent = judge === 'run' ? '◌ 力扣运行中…' : '◌ 提交中…'
+  const key = `${detail.slug}:${state.practiceLanguage}`
+  try {
+    const result = await request(
+      judge === 'submit' ? 'practice.submit' : 'practice.run',
+      { slug: detail.slug, language: state.practiceLanguage, code: editor.value },
+      { timeoutMs: 120_000 }
+    )
+    state.runResults[key] = result
+  } catch (error) {
+    state.notice = judge === 'submit'
+      ? `提交请求失败：${errorMessage(error)}。若服务端已受理，请先到力扣提交记录确认，避免重复提交。`
+      : `力扣在线运行失败：${errorMessage(error)}`
+  } finally {
+    state.running = false
+    state.submitting = false
+    render()
+  }
+}
+
+async function runCode() {
+  await executeOnline('run')
+}
+
+async function submitCode() {
+  await executeOnline('submit')
+}
+
+async function copyText(value) {
+  try {
+    await navigator.clipboard.writeText(value)
+    return true
+  } catch {
+    const helper = document.createElement('textarea')
+    helper.value = value
+    helper.style.position = 'fixed'
+    helper.style.opacity = '0'
+    document.body.append(helper)
+    helper.select()
+    const copied = document.execCommand('copy')
+    helper.remove()
+    return copied
+  }
+}
+
+async function copyAndOpenLeetCode() {
+  const detail = selectedDetail()
+  if (!detail) return
+  const editor = document.getElementById('code-editor')
+  const code = editor?.value ?? currentCode(detail)
+  if (!orca.shell) {
+    toast('当前 Orca 不支持打开外部链接')
+    return
+  }
+  const copying = copyText(code)
+  try {
+    const target = new URL(detail.sourceUrl)
+    target.hash = `orca-autofill=${state.practiceLanguage === 'python' ? 'python3' : 'javascript'}`
+    const opened = await orca.shell.openExternal(target.toString())
+    const copied = await copying
+    if (opened?.opened === false) {
+      toast(copied ? '代码已复制，但未打开力扣页面' : '未打开力扣页面，请手动复制代码')
+    } else {
+      toast(copied ? `已复制${languageLabel(state.practiceLanguage)}代码，并打开力扣测试页面` : '已打开力扣页面；自动复制失败，请手动复制代码')
+    }
+  } catch (error) {
+    const copied = await copying.catch(() => false)
+    toast(copied ? `代码已复制，但无法打开力扣：${errorMessage(error)}` : `无法打开力扣：${errorMessage(error)}`)
+  }
+}
+
+async function handleAction(target) {
+  const action = target.dataset.action
+  if (action === 'open-leetcode-login') {
+    try {
+      await orca.shell.openExternal('https://leetcode.cn/accounts/login/')
+    } catch (error) {
+      state.loginError = `无法打开力扣登录页：${errorMessage(error)}`
+      render()
+    }
+  } else if (action === 'import-clipboard-login') {
+    await importClipboardSession()
+  } else if (action === 'save-session-input') {
+    const input = document.getElementById('session-input')
+    state.sessionInput = input?.value || ''
+    await saveSession(state.sessionInput)
+  } else if (action === 'logout') {
+    await logout()
+  } else if (action === 'refresh-catalog') {
+    await loadCatalog(true)
+    render()
+  } else if (action === 'open-problem') {
+    openProblem(target.dataset.slug || '')
+  } else if (action === 'back-home') {
+    backHome()
+  } else if (action === 'retry-problem') {
+    void loadProblem(target.dataset.slug || state.selectedSlug)
+  } else if (action === 'select-tab') {
+    state.activeTab = target.dataset.tab || 'practice'
+    state.completion = null
+    persistState()
+    render()
+  } else if (action === 'toggle-hints') {
+    state.showHints = !state.showHints
+    render()
+  } else if (action === 'toggle-quick-hints') {
+    state.showQuickHints = !state.showQuickHints
+    render()
+  } else if (action === 'show-completions') {
+    const editor = document.getElementById('code-editor')
+    editor?.focus()
+    if (editor) showCompletions(editor, true)
+  } else if (action === 'insert-snippet') {
+    insertSnippet(target.dataset.snippet || '')
+  } else if (action === 'accept-completion') {
+    acceptCompletion(Number(target.dataset.index || 0))
+  } else if (action === 'reset-draft') {
+    resetDraft()
+  } else if (action === 'run-code') {
+    void runCode()
+  } else if (action === 'submit-code') {
+    void submitCode()
+  } else if (action === 'copy-reference') {
+    const detail = selectedDetail()
+    if (!detail) return
+    const value = state.referenceLanguage === 'python' ? detail.learning.python : detail.learning.javascript
+    if (!value) {
+      toast('当前语言没有从线上题解中提取到代码')
+      return
+    }
+    toast((await copyText(value)) ? '参考代码已复制' : '复制失败，请手动选择代码')
+  } else if (action === 'copy-and-open-leetcode') {
+    await copyAndOpenLeetCode()
+  } else if (action === 'open-external') {
+    try {
+      await orca.shell.openExternal(target.dataset.url || '')
+    } catch (error) {
+      toast(`无法打开链接：${errorMessage(error)}`)
+    }
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const anchor = event.target.closest?.('a[href]')
+  if (anchor) {
+    event.preventDefault()
+    const href = anchor.getAttribute('href') || ''
+    if (/^https?:\/\//i.test(href)) void orca.shell.openExternal(href)
+    return
+  }
+  const target = event.target.closest?.('[data-action]')
+  if (!target) {
+    hideCompletions()
+    return
+  }
+  void handleAction(target)
+})
+
+document.addEventListener('mousedown', (event) => {
+  if (event.target.closest?.('.completion-item')) event.preventDefault()
+})
+
+document.addEventListener('input', (event) => {
+  const target = event.target
+  if (target.id === 'catalog-search') {
+    state.search = target.value
+    renderCatalogResults()
+  } else if (target.id === 'session-input') {
+    state.sessionInput = target.value
+  }
+})
+
+document.addEventListener('change', (event) => {
+  const target = event.target
+  if (target.id === 'difficulty-filter') {
+    state.difficulty = target.value
+    renderCatalogResults()
+  } else if (target.id === 'group-filter') {
+    state.group = target.value
+    renderCatalogResults()
+  } else if (target.id === 'practice-language') {
+    state.practiceLanguage = target.value
+    state.notice = ''
+    persistState()
+    render()
+  } else if (target.id === 'reference-language') {
+    state.referenceLanguage = target.value
+    persistState()
+    render()
+  }
+})
+
+async function initialize() {
+  await restoreState()
+  try {
+    state.auth = await request('auth.status', undefined, { timeoutMs: 60_000 })
+  } catch (error) {
+    state.auth = { checking: false, signedIn: false, site: 'cn', error: errorMessage(error) }
+  }
+  state.auth.checking = false
+  if (!state.auth.signedIn) {
+    state.loginError = state.auth.error || ''
+    render({ keepScroll: false })
+    return
+  }
+  await enterSignedInState(state.auth)
+}
+
+orca.plugin.on('progress.changed', (payload) => {
+  if (payload?.progress && typeof payload.progress === 'object') {
+    state.progress = payload.progress
+    if (!state.selectedSlug) renderCatalogResults()
+    else if (!state.running && !state.submitting) render()
+  }
+})
+
+void initialize()

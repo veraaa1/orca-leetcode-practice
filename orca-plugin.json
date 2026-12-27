@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 2,
+  "id": "leetcode-practice",
+  "name": "LeetCode Practice",
+  "version": "2.0.1",
+  "description": "Sign in to LeetCode and practice the online Hot 100 with official run/submit results, online solutions, and a highlighted code editor.",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "leetcode-practice",
+        "title": "力扣刷题",
+        "icon": "code",
+        "entry": "src/web/index.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}

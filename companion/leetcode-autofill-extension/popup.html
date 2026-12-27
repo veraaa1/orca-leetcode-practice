@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>同步力扣登录到 Orca</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="mark">⌘</div>
+        <div><h1>Orca 力扣助手</h1><p>同步登录并自动填入代码</p></div>
+      </header>
+      <section class="card">
+        <strong>同步当前力扣登录</strong>
+        <p>从浏览器读取 <code>LEETCODE_SESSION</code>，复制为一次性导入内容。不会读取密码或其它网站的数据。</p>
+        <button id="sync" type="button">同步登录到 Orca</button>
+        <div id="status" role="status"></div>
+      </section>
+      <p class="tip">复制后回到 Orca“力扣刷题”的登录页，点击“从剪贴板验证并登录”。</p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
