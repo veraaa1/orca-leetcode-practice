@@ -1,5 +1,6 @@
 const button = document.getElementById('sync')
 const status = document.getElementById('status')
+const debug = document.getElementById('debug')
 
 function setStatus(message, error = false) {
   status.textContent = message
@@ -23,3 +24,18 @@ button.addEventListener('click', async () => {
     button.disabled = false
   }
 })
+
+void chrome.storage.local.get('orcaConnectDebug').then(({ orcaConnectDebug }) => {
+  if (!orcaConnectDebug) return
+  const elapsed = Math.max(0, Math.round((Date.now() - orcaConnectDebug.at) / 1000))
+  debug.textContent = `最近自动连接：${orcaConnectDebug.stage} · ${elapsed} 秒前`
+})
+
+void chrome.runtime.sendMessage({ type: 'ORCA_PING' }).then(
+  ({ alive }) => {
+    if (!debug.textContent) debug.textContent = alive ? '连接后台运行正常' : '连接后台没有响应'
+  },
+  () => {
+    if (!debug.textContent) debug.textContent = '连接后台没有响应'
+  }
+)

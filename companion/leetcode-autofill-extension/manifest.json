@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Orca LeetCode Code Fill",
-  "version": "1.2.0",
+  "version": "1.6.4",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp9AOoZq2yEZazwtLJ/yFSKo/t4bAA1n6re5vVDSJoLfgYiPMSx2W7jwmdDzKKSShEg6EIZCVovHysur3+nHd8aXl7QHbIcIJochW4PPoC3HACsofypyZ1ZH90EFGxQ09z274ltcpMIgBO0VoPmwZqqJz6hfhMaUfAbfhbzBxFKxhEmS03x5ddePrNA39PCwYs3V233iExXbUlRbXRRe7UvBFmQ2rJCi3Q8WRKgkL182ANC1nAwrj0MbqAh2+CNz+EkoUiPjX06SD/+/Z+aJYF1PlkXKnqqwO6pjG2JXs6xBTTZLsSXGR7aoiMxqLmvVqpJcUQtQerlvQ4IPZNa821wIDAQAB",
   "description": "Connect a browser LeetCode session directly to Orca and fill code copied from the plugin into the corresponding LeetCode editor.",
   "permissions": [
     "clipboardRead",
     "clipboardWrite",
-    "cookies"
+    "cookies",
+    "storage",
+    "tabs"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -17,6 +20,11 @@
     "https://leetcode.com/*",
     "http://127.0.0.1/*"
   ],
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1/*"
+    ]
+  },
   "background": {
     "service_worker": "background.js"
   },

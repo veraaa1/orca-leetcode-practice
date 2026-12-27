@@ -109,19 +109,72 @@ h3 { font-size: 14px; }
 .progress-track > span { display: block; height: 100%; border-radius: inherit; background: var(--orca-primary); transition: width .25s ease; }
 .account-card { padding: 10px 12px; }
 
-.login-page { padding-top: 8px; }
-.login-brand { display: flex; align-items: center; gap: 11px; padding: 5px 2px 3px; }
-.brand-mark { width: 42px; height: 42px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 12px; color: var(--orca-primary-foreground); background: var(--orca-primary); box-shadow: 0 6px 18px color-mix(in srgb, var(--orca-primary) 25%, transparent); font: 700 20px/1 var(--orca-font-mono), monospace; }
-.login-card { display: grid; gap: 11px; padding: 14px; }
-.login-step { display: grid; grid-template-columns: 24px 1fr; align-items: start; gap: 8px; }
-.login-step > span { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--orca-primary); background: color-mix(in srgb, var(--orca-primary) 13%, transparent); font-weight: 700; font-size: 11px; }
-.login-step strong { display: block; margin-bottom: 2px; }
-.advanced-login { border-top: 1px solid var(--soft-border); padding-top: 10px; }
-.advanced-login summary { cursor: pointer; color: var(--orca-muted-foreground); font-size: 12px; }
-.advanced-login[open] summary { margin-bottom: 8px; color: var(--orca-foreground); font-weight: 600; }
-.advanced-login code { padding: 1px 4px; border-radius: 4px; background: var(--orca-muted); font-family: var(--orca-font-mono), monospace; }
-.session-input { width: 100%; min-height: 84px; margin: 7px 0; padding: 9px; resize: vertical; border: 1px solid var(--orca-input); border-radius: 8px; outline: none; color: var(--orca-foreground); background: var(--orca-background); font: 11px/1.5 var(--orca-font-mono), monospace; }
-.session-input:focus { border-color: var(--orca-ring); }
+.login-stage {
+  min-height: calc(100vh - 30px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 17px;
+  text-align: center;
+}
+.login-emblem { position: relative; width: 52px; height: 52px; display: grid; place-items: center; border: 1px solid var(--soft-border); border-radius: 50%; background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--orca-primary) 24%, transparent), transparent 68%); box-shadow: inset 0 0 0 5px color-mix(in srgb, var(--orca-card) 70%, transparent); }
+.login-emblem::before { content: ''; position: absolute; inset: 6px; border: 1px dashed color-mix(in srgb, var(--orca-primary) 40%, transparent); border-radius: inherit; animation: portal-orbit 8s linear infinite; }
+.login-emblem::after { content: ''; position: absolute; width: 7px; height: 7px; top: -3px; border-radius: 50%; background: var(--orca-primary); box-shadow: 0 0 13px var(--orca-primary); animation: portal-orbit 3.2s linear infinite reverse; transform-origin: 3.5px 29px; }
+.login-emblem > span { width: 13px; height: 13px; border: 2px solid var(--orca-primary); border-radius: 3px; transform: rotate(45deg); box-shadow: 0 0 12px color-mix(in srgb, var(--orca-primary) 55%, transparent); }
+.login-kicker { color: var(--orca-muted-foreground); font: 600 10px/1 var(--orca-font-mono), monospace; letter-spacing: .28em; }
+.portal-switch { appearance: none; width: 238px; display: grid; justify-items: center; gap: 12px; padding: 0; border: 0; outline: 0; color: var(--orca-foreground); background: transparent; }
+.portal-switch:disabled { opacity: 1; cursor: default; }
+.portal-track {
+  position: relative;
+  width: 226px;
+  height: 94px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--orca-primary) 36%, var(--orca-border));
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 25% 50%, color-mix(in srgb, var(--orca-primary) 22%, transparent), transparent 36%),
+    linear-gradient(160deg, color-mix(in srgb, var(--orca-card) 94%, #0a1020), color-mix(in srgb, var(--orca-card) 76%, #02040a));
+  box-shadow: inset 0 2px 8px color-mix(in srgb, #000 34%, transparent), inset 0 -1px 0 color-mix(in srgb, #fff 8%, transparent), 0 15px 36px color-mix(in srgb, #000 28%, transparent), 0 0 0 6px color-mix(in srgb, var(--orca-primary) 5%, transparent);
+  transition: border-color .25s ease, box-shadow .25s ease, transform .18s ease;
+}
+.portal-track::before { content: ''; position: absolute; z-index: 0; inset: -45%; background: conic-gradient(from 0deg, transparent 0 30%, color-mix(in srgb, var(--orca-primary) 75%, transparent) 45%, transparent 58% 100%); opacity: 0; animation: portal-spin 2.8s linear infinite; transition: opacity .25s ease; }
+.portal-grid { position: absolute; z-index: 1; inset: 0; opacity: .22; background-image: radial-gradient(color-mix(in srgb, var(--orca-foreground) 35%, transparent) .7px, transparent .7px); background-size: 11px 11px; mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); }
+.portal-glow { position: absolute; z-index: 1; width: 90px; height: 90px; top: 1px; left: 2px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--orca-primary) 44%, transparent), transparent 68%); opacity: .5; transition: transform .48s cubic-bezier(.22,1,.36,1), opacity .25s ease; }
+.portal-knob {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  left: 9px;
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, #fff 32%, var(--orca-primary));
+  border-radius: 50%;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--orca-primary) 80%, #fff), color-mix(in srgb, var(--orca-primary) 72%, #071321));
+  box-shadow: inset 0 2px 4px color-mix(in srgb, #fff 32%, transparent), inset 0 -5px 10px color-mix(in srgb, #000 28%, transparent), 0 8px 20px color-mix(in srgb, #000 34%, transparent), 0 0 22px color-mix(in srgb, var(--orca-primary) 34%, transparent);
+  transition: transform .48s cubic-bezier(.22,1,.36,1), filter .2s ease, box-shadow .25s ease;
+}
+.portal-core { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid color-mix(in srgb, #fff 62%, transparent); border-radius: 50%; box-shadow: inset 0 0 8px color-mix(in srgb, #fff 45%, transparent), 0 0 12px color-mix(in srgb, #fff 28%, transparent); }
+.portal-core::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 10px #fff; }
+.portal-label { color: var(--orca-muted-foreground); font: 650 10px/1 var(--orca-font-mono), monospace; letter-spacing: .24em; transition: color .2s ease, letter-spacing .2s ease; }
+.portal-switch:not(:disabled):hover .portal-knob { transform: translateX(7px) scale(1.035); filter: brightness(1.08); }
+.portal-switch:not(:disabled):hover .portal-glow { transform: translateX(7px); opacity: .76; }
+.portal-switch:not(:disabled):hover .portal-label { color: var(--orca-foreground); letter-spacing: .3em; }
+.portal-switch:not(:disabled):active .portal-track { transform: scale(.975); }
+.portal-switch:focus-visible .portal-track { box-shadow: 0 0 0 3px var(--orca-background), 0 0 0 5px var(--orca-ring), 0 15px 36px color-mix(in srgb, #000 28%, transparent); }
+.portal-switch.is-loading .portal-track { border-color: color-mix(in srgb, var(--orca-primary) 74%, var(--orca-border)); box-shadow: inset 0 2px 8px color-mix(in srgb, #000 34%, transparent), 0 15px 36px color-mix(in srgb, #000 28%, transparent), 0 0 30px color-mix(in srgb, var(--orca-primary) 20%, transparent); }
+.portal-switch.is-loading .portal-track::before { opacity: .7; }
+.portal-switch.is-loading .portal-knob { transform: translateX(122px); animation: portal-breathe 1.55s ease-in-out infinite; }
+.portal-switch.is-loading .portal-glow { transform: translateX(122px); opacity: .9; animation: portal-glow-pulse 1.55s ease-in-out infinite; }
+.portal-switch.is-loading .portal-label { color: var(--orca-primary); }
+.login-status { min-height: 34px; max-width: 280px; color: var(--orca-muted-foreground); font-size: 11px; line-height: 1.55; }
+.login-status.is-error { color: var(--bad); }
+@keyframes portal-orbit { to { transform: rotate(360deg); } }
+@keyframes portal-spin { to { transform: rotate(360deg); } }
+@keyframes portal-breathe { 0%,100% { filter: brightness(1); } 50% { filter: brightness(1.18); } }
+@keyframes portal-glow-pulse { 50% { opacity: .42; } }
 
 .callout {
   display: grid;

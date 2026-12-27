@@ -17,9 +17,19 @@ const SECRET_KEY = 'leetcode.session.v1'
 const GRAPHQL_URL = 'https://leetcode.cn/graphql/'
 const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
 const ONLINE_RUN_TIMEOUT_MS = 108_000
+const AUTH_EXTENSION_ID = 'ddigcjbgpchmojgepinjbiianihnipin'
 
 let activeMcp: { session: string; client: LeetCodeMcpClient } | null = null
-let pendingAuth: { server: Server; token: string; expiresAt: number; timer: NodeJS.Timeout } | null = null
+interface PendingAuth {
+  server: Server
+  token: string
+  expiresAt: number
+  timer: NodeJS.Timeout
+  completion: Promise<AuthStatus>
+  resolveCompletion: (status: AuthStatus) => void
+}
+
+let pendingAuth: PendingAuth | null = null
 let catalogCache: { items: CatalogItem[]; fetchedAt: number } | null = null
 const problemCache = new Map<string, ProblemDetail>()
 
@@ -265,12 +275,25 @@ async function saveSession(orca: OrcaWorkerApi, raw: string): Promise<AuthStatus
   }
 }
 
-function closePendingAuth(): void {
-  if (!pendingAuth) return
-  clearTimeout(pendingAuth.timer)
-  const server = pendingAuth.server
+function takePendingAuth(): PendingAuth | null {
+  if (!pendingAuth) return null
+  const current = pendingAuth
   pendingAuth = null
-  server.close()
+  clearTimeout(current.timer)
+  current.server.close()
+  return current
+}
+
+function settlePendingAuth(status: AuthStatus): PendingAuth | null {
+  const current = pendingAuth
+  if (!current) return null
+  takePendingAuth()
+  current.resolveCompletion(status)
+  return current
+}
+
+function closePendingAuth(): void {
+  settlePendingAuth({ signedIn: false, site: 'cn', error: '登录连接已取消' })
 }
 
 function writeJson(res: import('node:http').ServerResponse, status: number, payload: unknown): void {
@@ -282,12 +305,57 @@ function writeJson(res: import('node:http').ServerResponse, status: number, payl
   res.end(JSON.stringify(payload))
 }
 
+function authBridgePage(token: string, port: number): string {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>连接 Orca × LeetCode</title>
+<style>html,body{height:100%;margin:0;background:#0d1016;color:#eef2f7;font:14px system-ui,sans-serif}body{display:grid;place-items:center}.box{text-align:center}.orb{width:64px;height:64px;margin:0 auto 18px;border:1px solid #55627c;border-radius:50%;box-shadow:0 0 34px #315aa955,inset 0 0 18px #315aa966}.orb:after{content:"";display:block;width:18px;height:18px;margin:22px;border-radius:50%;background:#71a7ff;box-shadow:0 0 18px #71a7ff}strong{display:block;margin-bottom:8px;font-size:17px}p{max-width:380px;margin:0;color:#98a6ba;line-height:1.6}</style></head>
+<body><div class="box"><div class="orb"></div><strong id="title">正在连接力扣…</strong><p id="detail">正在把一次性连接标识交给 Orca 浏览器扩展</p></div>
+<script>
+const token=${JSON.stringify(token)},port=${port},extensionId=${JSON.stringify(AUTH_EXTENSION_ID)};
+const title=document.getElementById('title'),detail=document.getElementById('detail');
+function missing(message){title.textContent='没有连接到浏览器扩展';detail.textContent=message+'。请重新加载配套扩展后回到 Orca 重试。';void fetch('/extension-missing/'+token,{method:'POST'}).catch(()=>{});}
+if(typeof chrome==='undefined'||!chrome.runtime||!chrome.runtime.sendMessage){missing('当前标签页无法访问扩展接口')}
+else{chrome.runtime.sendMessage(extensionId,{type:'ORCA_PING'},(ping)=>{if(chrome.runtime.lastError||!ping?.alive){missing(chrome.runtime.lastError?.message||'扩展后台没有响应');return}chrome.runtime.sendMessage(extensionId,{type:'ORCA_CONNECT',token,port},(response)=>{if(chrome.runtime.lastError||!response||!response.accepted){missing(chrome.runtime.lastError?.message||response?.reason||'扩展没有接受请求');return}title.textContent='连接已发送到 Orca';detail.textContent='如果没有自动进入力扣登录页，请回到 Orca 查看连接状态。'})})}
+</script></body></html>`
+}
+
 async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt: number }> {
   closePendingAuth()
   const token = randomBytes(32).toString('base64url')
   const expiresAt = Date.now() + 120_000
+  let resolveCompletion: (status: AuthStatus) => void = () => {}
+  const completion = new Promise<AuthStatus>((resolve) => {
+    resolveCompletion = resolve
+  })
   const server = createServer(async (req, res) => {
     try {
+      const requestUrl = new URL(req.url || '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && requestUrl.pathname === '/bridge' && requestUrl.searchParams.get('token') === token) {
+        const address = server.address()
+        if (!address || typeof address === 'string') {
+          writeJson(res, 503, { error: 'bridge unavailable' })
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff'
+        })
+        res.end(authBridgePage(token, address.port))
+        return
+      }
+      if (req.method === 'POST' && requestUrl.pathname === `/extension-missing/${token}`) {
+        const status: AuthStatus = {
+          signedIn: false,
+          site: 'cn',
+          error: '没有连接到配套浏览器扩展。请在扩展管理页重新加载 Orca LeetCode Code Fill 后重试'
+        }
+        settlePendingAuth(status)
+        orca.panels.post('auth.changed', { status })
+        res.writeHead(204, { 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
       const origin = req.headers.origin
       if (origin && origin !== 'null' && !/^(?:chrome|moz|safari-web)-extension:\/\//.test(origin)) {
         writeJson(res, 403, { error: 'forbidden origin' })
@@ -307,7 +375,9 @@ async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt:
         res.end()
         return
       }
-      if (req.method !== 'POST' || req.url !== `/connect/${token}` || req.headers['x-orca-bridge'] !== '1') {
+      const isConnect = req.url === `/connect/${token}`
+      const isStatus = req.url === `/status/${token}`
+      if (req.method !== 'POST' || (!isConnect && !isStatus) || req.headers['x-orca-bridge'] !== '1') {
         writeJson(res, 404, { error: 'not found' })
         return
       }
@@ -322,16 +392,31 @@ async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt:
         }
         chunks.push(buffer)
       }
-      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { session?: unknown }
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { session?: unknown; state?: unknown }
+      if (isStatus) {
+        const state = payload.state === 'waiting-cookie' ? 'waiting-cookie' : 'extension-connected'
+        orca.log(`login bridge: ${state}`)
+        orca.panels.post('auth.changed', {
+          status: { signedIn: false, site: 'cn', connectionState: state }
+        })
+        res.writeHead(204, { 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
       if (typeof payload.session !== 'string') throw new Error('没有收到力扣会话')
       const received = payload.session
-      closePendingAuth()
+      const current = takePendingAuth()
       writeJson(res, 202, { accepted: true })
       void saveSession(orca, received)
-        .then((status) => orca.panels.post('auth.changed', { status }))
+        .then((status) => {
+          current?.resolveCompletion(status)
+          orca.panels.post('auth.changed', { status })
+        })
         .catch((error) => {
+          const status: AuthStatus = { signedIn: false, site: 'cn', error: `自动登录失败：${errorText(error)}` }
+          current?.resolveCompletion(status)
           orca.panels.post('auth.changed', {
-            status: { signedIn: false, site: 'cn', error: `自动登录失败：${errorText(error)}` }
+            status
           })
         })
     } catch (error) {
@@ -349,14 +434,13 @@ async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt:
   }
   const timer = setTimeout(() => {
     if (pendingAuth?.token !== token) return
-    closePendingAuth()
-    orca.panels.post('auth.changed', {
-      status: { signedIn: false, site: 'cn', error: '登录连接已超时，请重新点击“连接力扣”' }
-    })
+    const status: AuthStatus = { signedIn: false, site: 'cn', error: '登录连接已超时，请重新点击连接开关' }
+    settlePendingAuth(status)
+    orca.panels.post('auth.changed', { status })
   }, 120_000)
-  pendingAuth = { server, token, expiresAt, timer }
+  pendingAuth = { server, token, expiresAt, timer, completion, resolveCompletion }
   return {
-    url: `https://leetcode.cn/accounts/login/#orca-connect=${token}&port=${address.port}`,
+    url: `http://127.0.0.1:${address.port}/bridge?token=${token}`,
     expiresAt
   }
 }
@@ -611,6 +695,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('auth.save', async ({ session }) => saveSession(orca, session))
 
   orca.panels.handle('auth.begin', async () => beginAuth(orca))
+
+  orca.panels.handle('auth.wait', async () => {
+    const current = pendingAuth
+    if (!current) return { signedIn: false, site: 'cn', error: '没有进行中的登录连接' } satisfies AuthStatus
+    return jsonValue(await current.completion)
+  })
 
   orca.panels.handle('auth.cancel', async () => {
     closePendingAuth()

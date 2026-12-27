@@ -16,6 +16,7 @@ button:disabled { opacity: .55; cursor: default; }
 #status { min-height: 18px; margin-top: 8px; color: #2b7a50; font-size: 12px; line-height: 1.45; }
 #status.error { color: #b23a48; }
 .tip { margin: 11px 2px 0; color: #687385; font-size: 11px; line-height: 1.5; }
+.debug { min-height: 15px; margin: 7px 2px 0; color: #687385; font-size: 10px; }
 @media (prefers-color-scheme: dark) {
   body { color: #eef2f7; background: #15191f; }
   header p, .card p, .tip { color: #9aa6b5; }

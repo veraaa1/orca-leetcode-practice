@@ -1,5 +1,6 @@
 const CONNECT_KEY = 'orcaPendingConnection'
 const CONNECT_TTL_MS = 120_000
+const activeTokens = new Set()
 
 async function readPending() {
   const stored = await chrome.storage.session.get(CONNECT_KEY)
@@ -15,15 +16,25 @@ async function clearPending() {
   await chrome.storage.session.remove(CONNECT_KEY)
 }
 
+async function sendStatus(pending, state) {
+  try {
+    await fetch(`http://127.0.0.1:${pending.port}/status/${pending.token}`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json', 'x-orca-bridge': '1' },
+      body: JSON.stringify({ state })
+    })
+  } catch {
+    // A missing plugin listener is a normal timeout case.
+  }
+}
+
 async function sendSession(pending, session) {
   try {
     const response = await fetch(`http://127.0.0.1:${pending.port}/connect/${pending.token}`, {
       method: 'POST',
       cache: 'no-store',
-      headers: {
-        'content-type': 'application/json',
-        'x-orca-bridge': '1'
-      },
+      headers: { 'content-type': 'application/json', 'x-orca-bridge': '1' },
       body: JSON.stringify({ session })
     })
     if (response.ok) await clearPending()
@@ -35,12 +46,65 @@ async function sendSession(pending, session) {
 async function syncCurrentCookie(pending = null) {
   const active = pending || await readPending()
   if (!active) return
+  await sendStatus(active, 'extension-connected')
   const cookie = await chrome.cookies.get({ url: 'https://leetcode.cn', name: 'LEETCODE_SESSION' })
-  if (cookie?.value) await sendSession(active, cookie.value)
+  if (cookie?.value) {
+    await sendSession(active, cookie.value)
+    return
+  }
+
+  await sendStatus(active, 'waiting-cookie')
+  if (pending && !pending.loginOpened) {
+    pending.loginOpened = true
+    await chrome.storage.session.set({ [CONNECT_KEY]: pending })
+    if (Number.isInteger(pending.tabId) && chrome.tabs?.update) {
+      await chrome.tabs.update(pending.tabId, { url: 'https://leetcode.cn/accounts/login/' })
+    } else if (chrome.tabs?.create) {
+      await chrome.tabs.create({ url: 'https://leetcode.cn/accounts/login/' })
+    }
+  }
+}
+
+function parseConnectionUrl(url) {
+  try {
+    const parsed = new URL(url)
+    if (!parsed.hostname.endsWith('leetcode.cn')) return null
+    const token = parsed.searchParams.get('orca-connect')
+    const port = Number(parsed.searchParams.get('port'))
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(token || '') || !Number.isInteger(port) || port < 1 || port > 65535) return null
+    return { token, port }
+  } catch {
+    return null
+  }
+}
+
+async function acceptConnection(tabId, token, port) {
+  if (activeTokens.has(token)) return true
+  activeTokens.add(token)
+  const cleanup = setTimeout(() => activeTokens.delete(token), CONNECT_TTL_MS)
+  cleanup.unref?.()
+  void chrome.storage.local.set({ orcaConnectDebug: { stage: 'background-received', at: Date.now() } })
+  const pending = {
+    token,
+    port,
+    tabId: Number.isInteger(tabId) ? tabId : null,
+    loginOpened: false,
+    expiresAt: Date.now() + CONNECT_TTL_MS
+  }
+  await chrome.storage.session.set({ [CONNECT_KEY]: pending })
+  await syncCurrentCookie(pending)
+  return true
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== 'ORCA_CONNECT' || sender.tab?.url?.startsWith('https://leetcode.cn/') !== true) {
+  if (message?.type === 'ORCA_PING') {
+    sendResponse({ alive: true, at: Date.now() })
+    return false
+  }
+  if (message?.type !== 'ORCA_CONNECT' || !sender.tab || typeof sender.tab.id !== 'number') {
+    if (message?.type === 'ORCA_CONNECT') {
+      void chrome.storage.local.set({ orcaConnectDebug: { stage: 'background-rejected-sender', at: Date.now() } })
+    }
     sendResponse({ accepted: false })
     return false
   }
@@ -48,16 +112,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ accepted: false })
     return false
   }
-  const pending = {
-    token: message.token,
-    port: message.port,
-    expiresAt: Date.now() + CONNECT_TTL_MS
-  }
-  void chrome.storage.session.set({ [CONNECT_KEY]: pending }).then(async () => {
-    await syncCurrentCookie(pending)
-    sendResponse({ accepted: true })
-  })
+  void acceptConnection(sender.tab.id, message.token, message.port).then(
+    (accepted) => sendResponse({ accepted }),
+    () => sendResponse({ accepted: false })
+  )
   return true
+})
+
+chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'ORCA_PING') {
+    sendResponse({ alive: true })
+    return false
+  }
+  let isLocalPage = false
+  try {
+    const source = new URL(sender.url || sender.origin || '')
+    isLocalPage = source.protocol === 'http:' && source.hostname === '127.0.0.1'
+  } catch {
+    isLocalPage = false
+  }
+  const reject = (reason) => {
+    void chrome.storage.local.set({ orcaConnectDebug: { stage: `external-rejected: ${reason}`, at: Date.now() } })
+    sendResponse({ accepted: false, reason })
+    return false
+  }
+  if (message?.type !== 'ORCA_CONNECT' || !isLocalPage || !Number.isInteger(message.port)) {
+    return reject('来源或参数不正确')
+  }
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(message.token)) {
+    return reject('连接标识不正确')
+  }
+  void chrome.storage.local.set({ orcaConnectDebug: { stage: 'external-received', at: Date.now() } })
+  void acceptConnection(sender.tab?.id, message.token, message.port).then(
+    (accepted) => sendResponse({ accepted }),
+    (error) => reject(`后台处理失败：${error.message}`)
+  )
+  return true
+})
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (!changeInfo.url) return
+  const connection = parseConnectionUrl(changeInfo.url)
+  if (connection) void acceptConnection(tabId, connection.token, connection.port)
 })
 
 chrome.cookies.onChanged.addListener((change) => {
@@ -67,4 +163,12 @@ chrome.cookies.onChanged.addListener((change) => {
 
 chrome.runtime.onStartup.addListener(() => {
   void syncCurrentCookie()
+})
+
+void chrome.tabs.query({}).then((tabs) => {
+  for (const tab of tabs) {
+    if (!tab.url || !Number.isInteger(tab.id)) continue
+    const connection = parseConnectionUrl(tab.url)
+    if (connection) void acceptConnection(tab.id, connection.token, connection.port)
+  }
 })

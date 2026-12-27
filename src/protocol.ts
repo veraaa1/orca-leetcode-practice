@@ -44,6 +44,7 @@ export interface AuthStatus {
   avatar?: string
   expired?: boolean
   error?: string
+  connectionState?: 'extension-connected' | 'waiting-cookie'
 }
 
 export interface RunCaseResult {
@@ -77,6 +78,7 @@ declare module 'orca' {
     'auth.status': { output: AuthStatus }
     'auth.save': { input: { session: string }; output: AuthStatus }
     'auth.begin': { output: { url: string; expiresAt: number } }
+    'auth.wait': { output: AuthStatus }
     'auth.cancel': { output: { ok: true } }
     'auth.logout': { output: { ok: true } }
     'catalog.list': { output: CatalogResponse }

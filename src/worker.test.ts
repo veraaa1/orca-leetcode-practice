@@ -16,11 +16,14 @@ test('authenticates through MCP and runs/submits online without non-JSON fields'
 
     const bridge = await worker.request('auth.begin', undefined)
     const bridgeUrl = new URL(bridge.url)
-    const parameters = new URLSearchParams(bridgeUrl.hash.slice(1))
-    const token = parameters.get('orca-connect')
-    const port = parameters.get('port')
+    const token = bridgeUrl.searchParams.get('token')
+    const port = bridgeUrl.port
     assert.ok(token)
     assert.ok(port)
+    const bridgePage = await (await fetch(bridge.url)).text()
+    assert.match(bridgePage, /ORCA_CONNECT/)
+    assert.match(bridgePage, /ddigcjbgpchmojgepinjbiianihnipin/)
+    const waiting = worker.request('auth.wait', undefined)
     const preflight = await fetch(`http://127.0.0.1:${port}/connect/${token}`, {
       method: 'OPTIONS',
       headers: {
@@ -32,6 +35,16 @@ test('authenticates through MCP and runs/submits online without non-JSON fields'
     assert.equal(preflight.status, 204)
     assert.equal(preflight.headers.get('access-control-allow-origin'), 'chrome-extension://test-extension')
     assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true')
+    const status = await fetch(`http://127.0.0.1:${port}/status/${token}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-orca-bridge': '1',
+        origin: 'chrome-extension://test-extension'
+      },
+      body: JSON.stringify({ state: 'extension-connected' })
+    })
+    assert.equal(status.status, 204)
     const rejected = await fetch(`http://127.0.0.1:${port}/connect/${token}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-orca-bridge': '1', origin: 'https://example.com' },
@@ -48,11 +61,19 @@ test('authenticates through MCP and runs/submits online without non-JSON fields'
       body: JSON.stringify({ session: validSession })
     })
     assert.equal(callback.status, 202)
-    for (let index = 0; index < 50 && !worker.posts.some((post) => post.event === 'auth.changed'); index++) {
+    for (let index = 0; index < 50 && !worker.posts.some((post) => {
+      const payload = post.payload as { status?: AuthStatus } | undefined
+      return post.event === 'auth.changed' && payload?.status?.signedIn === true
+    }); index++) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
-    const changed = worker.posts.find((post) => post.event === 'auth.changed')
+    assert.ok(worker.posts.some((post) => {
+      const payload = post.payload as { status?: AuthStatus } | undefined
+      return post.event === 'auth.changed' && payload?.status?.connectionState === 'extension-connected'
+    }))
+    const changed = worker.posts.filter((post) => post.event === 'auth.changed').at(-1)
     const auth = (changed?.payload as { status: AuthStatus } | undefined)?.status
+    assert.deepEqual(await waiting, auth)
     assert.deepEqual(auth, {
       signedIn: true,
       site: 'cn',
