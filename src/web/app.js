@@ -479,8 +479,9 @@ function loginHtml() {
     <div class="login-brand"><div class="brand-mark">⌘</div><div><div class="eyebrow">LEETCODE PRACTICE</div><h1>登录力扣</h1><p class="small muted">登录后题库、题解、运行和提交都直接使用力扣线上数据</p></div></div>
     <section class="card login-card">
       <div class="login-step"><span>↗</span><div><strong>一键连接力扣</strong><p class="small muted">已登录时立即连接；未登录时只用在力扣官方页面完成登录，随后自动返回并进入题库。</p></div></div>
-      <button type="button" class="btn btn-primary" data-action="connect-leetcode" ${state.loginBusy ? 'disabled' : ''}>${state.loginBusy ? '◌ 正在等待浏览器扩展…' : '连接力扣'}</button>
-      <p class="tiny muted">正常流程不需要复制或粘贴 Cookie。需要 Chrome / Edge 配套扩展捕获一次性连接标识；登录成功后会话由扩展直接回传本机。</p>
+      <button type="button" class="btn btn-primary" data-action="connect-leetcode">${state.loginBusy ? '↻ 重新连接力扣' : '连接力扣'}</button>
+      <p class="tiny muted">正常流程不需要复制或粘贴 Cookie。需要 Chrome / Edge 配套扩展捕获一次性连接标识；如果没有自动返回，确认扩展已重新加载后点击“重新连接力扣”。</p>
+      <p class="tiny muted">首次打开时若出现 Orca 警告，请勾选“始终允许此插件打开 leetcode.cn”再点击“打开”；之后的一键连接不会再弹出确认。</p>
       ${state.loginNotice ? `<div class="callout callout-accent"><span class="callout-icon">…</span><div>${escapeHtml(state.loginNotice)}</div></div>` : ''}
       ${state.loginError ? `<div class="callout callout-danger"><span class="callout-icon">!</span><div><strong>登录未完成</strong><span>${escapeHtml(state.loginError)}</span></div></div>` : ''}
       <details class="advanced-login"><summary>高级兜底：手动同步会话</summary><p class="tiny muted">如果扩展没有自动返回，可以打开扩展图标手动复制会话，或粘贴 <code>LEETCODE_SESSION</code> 的值。不要输入密码。</p><button type="button" class="btn btn-secondary btn-sm" data-action="import-clipboard-login" ${state.loginBusy ? 'disabled' : ''}>从剪贴板验证并登录</button><textarea id="session-input" class="session-input" rows="4" spellcheck="false" autocomplete="off" placeholder="LEETCODE_SESSION=…">${escapeHtml(state.sessionInput)}</textarea><button type="button" class="btn btn-secondary btn-sm" data-action="save-session-input" ${state.loginBusy ? 'disabled' : ''}>验证并登录</button></details>
@@ -678,7 +679,7 @@ async function saveSession(session) {
 }
 
 async function connectLeetCode() {
-  if (state.loginBusy) return
+  if (state.loginBusy) await request('auth.cancel').catch(() => {})
   state.loginBusy = true
   state.loginError = ''
   state.loginNotice = '正在创建一次性安全连接…'

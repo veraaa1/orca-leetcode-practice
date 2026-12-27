@@ -21,6 +21,17 @@ test('authenticates through MCP and runs/submits online without non-JSON fields'
     const port = parameters.get('port')
     assert.ok(token)
     assert.ok(port)
+    const preflight = await fetch(`http://127.0.0.1:${port}/connect/${token}`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'chrome-extension://test-extension',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type,x-orca-bridge'
+      }
+    })
+    assert.equal(preflight.status, 204)
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'chrome-extension://test-extension')
+    assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true')
     const rejected = await fetch(`http://127.0.0.1:${port}/connect/${token}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-orca-bridge': '1', origin: 'https://example.com' },

@@ -293,6 +293,20 @@ async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt:
         writeJson(res, 403, { error: 'forbidden origin' })
         return
       }
+      if (origin && /^(?:chrome|moz|safari-web)-extension:\/\//.test(origin)) {
+        res.setHeader('access-control-allow-origin', origin)
+        res.setHeader('vary', 'origin')
+      }
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'access-control-allow-methods': 'POST, OPTIONS',
+          'access-control-allow-headers': 'content-type, x-orca-bridge',
+          'access-control-allow-private-network': 'true',
+          'access-control-max-age': '60'
+        })
+        res.end()
+        return
+      }
       if (req.method !== 'POST' || req.url !== `/connect/${token}` || req.headers['x-orca-bridge'] !== '1') {
         writeJson(res, 404, { error: 'not found' })
         return
