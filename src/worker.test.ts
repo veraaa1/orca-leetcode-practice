@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as workerModule from './worker'
+import type { AuthStatus } from './protocol'
 
 const fakeMcp = fileURLToPath(new URL('./test/fake-leetcode-mcp.mjs', import.meta.url))
 const validSession = 'fake-valid-session-cookie-value-12345678901234567890'
@@ -13,7 +14,34 @@ test('authenticates through MCP and runs/submits online without non-JSON fields'
   try {
     assert.deepEqual(await worker.request('auth.status', undefined), { signedIn: false, site: 'cn' })
 
-    const auth = await worker.request('auth.save', { session: validSession })
+    const bridge = await worker.request('auth.begin', undefined)
+    const bridgeUrl = new URL(bridge.url)
+    const parameters = new URLSearchParams(bridgeUrl.hash.slice(1))
+    const token = parameters.get('orca-connect')
+    const port = parameters.get('port')
+    assert.ok(token)
+    assert.ok(port)
+    const rejected = await fetch(`http://127.0.0.1:${port}/connect/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-orca-bridge': '1', origin: 'https://example.com' },
+      body: JSON.stringify({ session: validSession })
+    })
+    assert.equal(rejected.status, 403)
+    const callback = await fetch(`http://127.0.0.1:${port}/connect/${token}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-orca-bridge': '1',
+        origin: 'chrome-extension://test-extension'
+      },
+      body: JSON.stringify({ session: validSession })
+    })
+    assert.equal(callback.status, 202)
+    for (let index = 0; index < 50 && !worker.posts.some((post) => post.event === 'auth.changed'); index++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const changed = worker.posts.find((post) => post.event === 'auth.changed')
+    const auth = (changed?.payload as { status: AuthStatus } | undefined)?.status
     assert.deepEqual(auth, {
       signedIn: true,
       site: 'cn',
@@ -103,5 +131,5 @@ test('extracts the requested language and a code-free explanation from online ar
   assert.equal(workerModule.extractFencedCode(markdown, 'python'), 'def solve(x): return x')
   const explanation = workerModule.explanationFromArticle({ title: '方法一', content: markdown })
   assert.match(explanation, /先解释算法/)
-  assert.doesNotMatch(explanation, /var solve|def solve|```/)
+  assert.equal(/var solve|def solve|```/.test(explanation), false)
 })

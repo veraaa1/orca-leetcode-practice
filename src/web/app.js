@@ -478,13 +478,12 @@ function loginHtml() {
   return `<div class="page login-page">
     <div class="login-brand"><div class="brand-mark">⌘</div><div><div class="eyebrow">LEETCODE PRACTICE</div><h1>登录力扣</h1><p class="small muted">登录后题库、题解、运行和提交都直接使用力扣线上数据</p></div></div>
     <section class="card login-card">
-      <div class="login-step"><span>1</span><div><strong>在浏览器打开力扣</strong><p class="small muted">插件不会要求用户名或密码，登录在力扣官方页面完成。</p></div></div>
-      <button type="button" class="btn btn-secondary" data-action="open-leetcode-login">打开力扣登录页 ↗</button>
-      <div class="login-step"><span>2</span><div><strong>登录后同步会话</strong><p class="small muted">安装配套扩展后，点击浏览器工具栏中的 Orca 图标，再点“同步登录到 Orca”。</p></div></div>
-      <button type="button" class="btn btn-primary" data-action="import-clipboard-login" ${state.loginBusy ? 'disabled' : ''}>${state.loginBusy ? '◌ 正在验证…' : '从剪贴板验证并登录'}</button>
-      <details class="advanced-login"><summary>没有配套扩展？粘贴会话值</summary><p class="tiny muted">只粘贴 <code>LEETCODE_SESSION</code> 的值或完整 Cookie 字符串，不要输入密码。</p><textarea id="session-input" class="session-input" rows="4" spellcheck="false" autocomplete="off" placeholder="LEETCODE_SESSION=…">${escapeHtml(state.sessionInput)}</textarea><button type="button" class="btn btn-secondary btn-sm" data-action="save-session-input" ${state.loginBusy ? 'disabled' : ''}>验证并登录</button></details>
+      <div class="login-step"><span>↗</span><div><strong>一键连接力扣</strong><p class="small muted">已登录时立即连接；未登录时只用在力扣官方页面完成登录，随后自动返回并进入题库。</p></div></div>
+      <button type="button" class="btn btn-primary" data-action="connect-leetcode" ${state.loginBusy ? 'disabled' : ''}>${state.loginBusy ? '◌ 正在等待浏览器扩展…' : '连接力扣'}</button>
+      <p class="tiny muted">正常流程不需要复制或粘贴 Cookie。需要 Chrome / Edge 配套扩展捕获一次性连接标识；登录成功后会话由扩展直接回传本机。</p>
       ${state.loginNotice ? `<div class="callout callout-accent"><span class="callout-icon">…</span><div>${escapeHtml(state.loginNotice)}</div></div>` : ''}
       ${state.loginError ? `<div class="callout callout-danger"><span class="callout-icon">!</span><div><strong>登录未完成</strong><span>${escapeHtml(state.loginError)}</span></div></div>` : ''}
+      <details class="advanced-login"><summary>高级兜底：手动同步会话</summary><p class="tiny muted">如果扩展没有自动返回，可以打开扩展图标手动复制会话，或粘贴 <code>LEETCODE_SESSION</code> 的值。不要输入密码。</p><button type="button" class="btn btn-secondary btn-sm" data-action="import-clipboard-login" ${state.loginBusy ? 'disabled' : ''}>从剪贴板验证并登录</button><textarea id="session-input" class="session-input" rows="4" spellcheck="false" autocomplete="off" placeholder="LEETCODE_SESSION=…">${escapeHtml(state.sessionInput)}</textarea><button type="button" class="btn btn-secondary btn-sm" data-action="save-session-input" ${state.loginBusy ? 'disabled' : ''}>验证并登录</button></details>
     </section>
     <div class="callout"><span class="callout-icon">i</span><div><strong>凭据如何保存</strong><span>会话值由 Orca 加密 secrets 保存，并交给本机启动的 LeetCode MCP。插件不接入账号密码，也不把凭据提交到本地代码仓库。</span></div></div>
   </div>`
@@ -674,6 +673,30 @@ async function saveSession(session) {
     state.loginBusy = false
     state.loginNotice = ''
     state.loginError = `登录失败：${errorMessage(error)}`
+    render()
+  }
+}
+
+async function connectLeetCode() {
+  if (state.loginBusy) return
+  state.loginBusy = true
+  state.loginError = ''
+  state.loginNotice = '正在创建一次性安全连接…'
+  render()
+  try {
+    const bridge = await request('auth.begin', undefined, { timeoutMs: 15_000 })
+    if (!orca.shell) throw new Error('当前 Orca 不支持打开外部登录页')
+    const opened = await orca.shell.openExternal(bridge.url)
+    if (opened?.opened === false) {
+      await request('auth.cancel').catch(() => {})
+      throw new Error('未打开力扣登录页')
+    }
+    state.loginNotice = '已打开力扣。登录完成后，浏览器扩展会自动把会话回传给插件；此窗口无需再操作。'
+    render()
+  } catch (error) {
+    state.loginBusy = false
+    state.loginNotice = ''
+    state.loginError = `无法开始连接：${errorMessage(error)}`
     render()
   }
 }
@@ -895,7 +918,9 @@ async function copyAndOpenLeetCode() {
 
 async function handleAction(target) {
   const action = target.dataset.action
-  if (action === 'open-leetcode-login') {
+  if (action === 'connect-leetcode') {
+    await connectLeetCode()
+  } else if (action === 'open-leetcode-login') {
     try {
       await orca.shell.openExternal('https://leetcode.cn/accounts/login/')
     } catch (error) {
@@ -1035,6 +1060,17 @@ orca.plugin.on('progress.changed', (payload) => {
     state.progress = payload.progress
     if (!state.selectedSlug) renderCatalogResults()
     else if (!state.running && !state.submitting) render()
+  }
+})
+
+orca.plugin.on('auth.changed', ({ status }) => {
+  state.loginBusy = false
+  if (status.signedIn) {
+    void enterSignedInState(status).then(() => toast(`已登录力扣：${status.username || '当前账号'}`))
+  } else {
+    state.loginNotice = ''
+    state.loginError = status.error || '自动登录未完成'
+    render()
   }
 })
 

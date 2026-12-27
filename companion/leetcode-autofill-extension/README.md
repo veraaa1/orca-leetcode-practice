@@ -7,11 +7,11 @@
 1. 在 Chrome 或 Edge 打开扩展管理页：Chrome 输入 `chrome://extensions`，Edge 输入 `edge://extensions`。
 2. 打开「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择本目录。
-4. 登录 `leetcode.cn` 后点击浏览器工具栏中的扩展图标，再点击「同步登录到 Orca」。
-5. 回到 Orca 登录页，点击「从剪贴板验证并登录」。
+4. 回到 Orca 登录页，点击「连接力扣」。
+5. 如果浏览器已登录，扩展会立即回传会话；否则在打开的力扣官方页面登录，扩展会在 Cookie 写入后自动回传。
 6. 进入任意题目的练习页，点击「复制代码并去力扣测试」。
 
-登录同步只读取 `leetcode.cn` 的 `LEETCODE_SESSION`，将其写入剪贴板供 Orca 的一次用户点击导入；Orca 随后把会话保存到自己的加密 secrets，并在导入成功后清空剪贴板。
+一键连接时，插件使用随机一次性连接标识和临时 `127.0.0.1` 端口。扩展只读取 `leetcode.cn` 的 `LEETCODE_SESSION`，直接回传到这个短期接收端；Orca 验证后将会话保存到加密 secrets。连接端在两分钟或首次使用后关闭。浏览器工具栏弹窗仍保留手动复制会话的兜底方式。
 
 代码自动填入只会响应带 `#orca-autofill=javascript` 或 `#orca-autofill=python3` 标记的力扣题目页。它读取一次剪贴板以取得 Orca 刚复制的代码，随后：
 

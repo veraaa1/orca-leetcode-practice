@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+import { createServer, type Server } from 'node:http'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { LeetCodeMcpClient } from './mcp'
 import type {
@@ -17,6 +19,7 @@ const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
 const ONLINE_RUN_TIMEOUT_MS = 108_000
 
 let activeMcp: { session: string; client: LeetCodeMcpClient } | null = null
+let pendingAuth: { server: Server; token: string; expiresAt: number; timer: NodeJS.Timeout } | null = null
 let catalogCache: { items: CatalogItem[]; fetchedAt: number } | null = null
 const problemCache = new Map<string, ProblemDetail>()
 
@@ -259,6 +262,88 @@ async function saveSession(orca: OrcaWorkerApi, raw: string): Promise<AuthStatus
   } catch (error) {
     client.close()
     throw error instanceof Error ? error : new Error(String(error))
+  }
+}
+
+function closePendingAuth(): void {
+  if (!pendingAuth) return
+  clearTimeout(pendingAuth.timer)
+  const server = pendingAuth.server
+  pendingAuth = null
+  server.close()
+}
+
+function writeJson(res: import('node:http').ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff'
+  })
+  res.end(JSON.stringify(payload))
+}
+
+async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt: number }> {
+  closePendingAuth()
+  const token = randomBytes(32).toString('base64url')
+  const expiresAt = Date.now() + 120_000
+  const server = createServer(async (req, res) => {
+    try {
+      const origin = req.headers.origin
+      if (origin && origin !== 'null' && !/^(?:chrome|moz|safari-web)-extension:\/\//.test(origin)) {
+        writeJson(res, 403, { error: 'forbidden origin' })
+        return
+      }
+      if (req.method !== 'POST' || req.url !== `/connect/${token}` || req.headers['x-orca-bridge'] !== '1') {
+        writeJson(res, 404, { error: 'not found' })
+        return
+      }
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        size += buffer.length
+        if (size > 16_384) {
+          writeJson(res, 413, { error: 'payload too large' })
+          return
+        }
+        chunks.push(buffer)
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { session?: unknown }
+      if (typeof payload.session !== 'string') throw new Error('没有收到力扣会话')
+      const received = payload.session
+      closePendingAuth()
+      writeJson(res, 202, { accepted: true })
+      void saveSession(orca, received)
+        .then((status) => orca.panels.post('auth.changed', { status }))
+        .catch((error) => {
+          orca.panels.post('auth.changed', {
+            status: { signedIn: false, site: 'cn', error: `自动登录失败：${errorText(error)}` }
+          })
+        })
+    } catch (error) {
+      writeJson(res, 400, { error: errorText(error) })
+    }
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') {
+    server.close()
+    throw new Error('无法启动本机登录桥接')
+  }
+  const timer = setTimeout(() => {
+    if (pendingAuth?.token !== token) return
+    closePendingAuth()
+    orca.panels.post('auth.changed', {
+      status: { signedIn: false, site: 'cn', error: '登录连接已超时，请重新点击“连接力扣”' }
+    })
+  }, 120_000)
+  pendingAuth = { server, token, expiresAt, timer }
+  return {
+    url: `https://leetcode.cn/accounts/login/#orca-connect=${token}&port=${address.port}`,
+    expiresAt
   }
 }
 
@@ -511,7 +596,15 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('auth.save', async ({ session }) => saveSession(orca, session))
 
+  orca.panels.handle('auth.begin', async () => beginAuth(orca))
+
+  orca.panels.handle('auth.cancel', async () => {
+    closePendingAuth()
+    return { ok: true } as const
+  })
+
   orca.panels.handle('auth.logout', async () => {
+    closePendingAuth()
     activeMcp?.client.close()
     activeMcp = null
     await orca.secrets.delete(SECRET_KEY)
@@ -559,6 +652,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 }
 
 export async function deactivate(): Promise<void> {
+  closePendingAuth()
   activeMcp?.client.close()
   activeMcp = null
 }

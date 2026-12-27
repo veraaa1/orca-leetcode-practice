@@ -76,6 +76,8 @@ declare module 'orca' {
   interface PluginRequests {
     'auth.status': { output: AuthStatus }
     'auth.save': { input: { session: string }; output: AuthStatus }
+    'auth.begin': { output: { url: string; expiresAt: number } }
+    'auth.cancel': { output: { ok: true } }
     'auth.logout': { output: { ok: true } }
     'catalog.list': { output: CatalogResponse }
     'catalog.refresh': { output: CatalogResponse }
@@ -93,5 +95,6 @@ declare module 'orca' {
 
   interface PluginPanelEvents {
     'progress.changed': { progress: Record<string, ProgressEntry> }
+    'auth.changed': { status: AuthStatus }
   }
 }
