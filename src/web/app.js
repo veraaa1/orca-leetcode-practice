@@ -399,10 +399,12 @@ function attachEditor() {
 
 function progressSummaryHtml() {
   const solved = state.catalog.filter((item) => state.progress[item.slug]?.passed).length
-  return `<section class="card progress-card" aria-label="练习进度">
-    <div class="row row-between"><strong>练习进度</strong><span class="small muted">已完成 ${solved} / 100</span></div>
-    <div class="progress-track" aria-label="已完成 ${solved} 题"><span style="width:${solved}%"></span></div>
-    <div class="tiny muted">草稿和进度只保存在这台电脑上</div>
+  return `<section class="progress-hud" style="--progress:${solved}%" aria-label="练习进度，已完成 ${solved} / 100">
+    <div class="progress-hud-head">
+      <div class="progress-label"><span class="progress-node" aria-hidden="true"></span><span>练习进度</span><span class="progress-code">HOT_100</span></div>
+      <div class="progress-readout"><strong>${solved}</strong><span>/ 100</span></div>
+    </div>
+    <div class="progress-rail" aria-hidden="true"><span class="progress-fill"></span><i class="progress-cursor"></i></div>
   </section>`
 }
 

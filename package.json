@@ -2,7 +2,7 @@
   "name": "orca-leetcode-practice",
   "private": true,
   "type": "module",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "scripts": {
     "typecheck": "tsc -p . --noEmit"
   },
