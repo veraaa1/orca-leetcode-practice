@@ -35,6 +35,7 @@ const state = {
   teacherLoading: false,
   teacherResult: '',
   teacherError: '',
+  teacherBox: null,
   catalog: [],
   catalogSource: 'bundled',
   catalogFetchedAt: null,
@@ -626,12 +627,8 @@ function renderCodeTeacher() {
     return
   }
   applyCodeTeacherMark()
-  const rect = selected.rect
-  const bubbleWidth = Math.min(310, window.innerWidth - 24)
-  const half = bubbleWidth / 2
-  const left = Math.max(20, Math.min(window.innerWidth - 20, rect.right || rect.left))
-  const top = selected.above ? rect.top - 6 : rect.bottom + 6
-  const align = left < half + 4 ? 'align-left' : left > window.innerWidth - half - 4 ? 'align-right' : 'align-center'
+  const anchorX = Math.max(14, Math.min(window.innerWidth - 14, selected.anchor.x))
+  const anchorY = Math.max(14, Math.min(window.innerHeight - 14, selected.anchor.y))
   const body = state.teacherLoading
     ? `<div class="teacher-bubble-loading"><span class="ai-orbit" aria-hidden="true"></span><span>老师正在看这段代码…</span></div>`
     : state.teacherError
@@ -639,21 +636,84 @@ function renderCodeTeacher() {
       : state.teacherResult
         ? `<div class="markdown teacher-bubble-markdown">${renderMarkdown(state.teacherResult)}</div>`
         : ''
-  const bubble = state.teacherOpen
-    ? `<section class="teacher-bubble" role="dialog" aria-label="AI 老师讲解" aria-live="polite">
-        <header class="teacher-bubble-head"><span class="teacher-mini-glyph" aria-hidden="true">✦</span><div><strong>AI 老师</strong><span>${escapeHtml(state.tutorConfig.model || '')}</span></div><button type="button" class="teacher-bubble-close" data-teacher-action="close" aria-label="关闭讲解">×</button></header>
+  let bubble = ''
+  if (state.teacherOpen) {
+    const width = Math.min(state.teacherBox?.width || 310, Math.max(240, window.innerWidth - 16))
+    const height = Math.min(state.teacherBox?.height || 230, Math.max(150, window.innerHeight - 16))
+    const defaultLeft = anchorX - width / 2
+    const defaultTop = selected.above ? anchorY - height - 18 : anchorY + 18
+    const box = state.teacherBox || {
+      left: Math.max(8, Math.min(window.innerWidth - width - 8, defaultLeft)),
+      top: Math.max(8, Math.min(window.innerHeight - height - 8, defaultTop)),
+      width,
+      height
+    }
+    box.width = Math.max(240, Math.min(window.innerWidth - 16, box.width))
+    box.height = Math.max(150, Math.min(window.innerHeight - 16, box.height))
+    box.left = Math.max(8, Math.min(window.innerWidth - box.width - 8, box.left))
+    box.top = Math.max(8, Math.min(window.innerHeight - box.height - 8, box.top))
+    state.teacherBox = box
+    bubble = `<section class="teacher-bubble" role="dialog" aria-label="AI 老师讲解" aria-live="polite" style="left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px">
+        <header class="teacher-bubble-head" data-teacher-drag-handle title="拖动讲解窗口"><span class="teacher-mini-glyph" aria-hidden="true">✦</span><div><strong>AI 老师</strong><span>${escapeHtml(state.tutorConfig.model || '')}</span></div><button type="button" class="teacher-bubble-close" data-teacher-action="close" aria-label="关闭讲解">×</button></header>
         <div class="teacher-bubble-body">${body}</div>
+        <button type="button" class="teacher-resize-handle" data-teacher-resize aria-label="调整讲解窗口大小" title="拖动调整大小"></button>
       </section>`
-    : ''
-  teacherRoot.innerHTML = `<div class="code-teacher-anchor is-${align}${selected.above ? ' is-above' : ''}" style="left:${left}px;top:${top}px">
-    <button type="button" class="teacher-orb" data-teacher-action="explain" aria-label="AI 老师讲解选中代码" aria-expanded="${state.teacherOpen}" title="让 AI 老师讲讲这段代码">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5 12 5l9 4.5-9 4.5-9-4.5Z"/><path d="M7 12.2V16c3.2 1.8 6.8 1.8 10 0v-3.8"/><path d="M21 10v5"/></svg>
+  }
+  teacherRoot.innerHTML = `
+    <button type="button" class="teacher-orb" data-teacher-action="explain" aria-label="AI 老师讲解选中代码" aria-expanded="${state.teacherOpen}" title="举手问 AI 老师" style="left:${anchorX}px;top:${anchorY}px">
+      <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path d="M4 7h2V4h2v3h1V2h2v5h1V3h2v4h1V6h2v5h-1v3h-2v1H6v-1H4v-2H2V8h2V7Z"/></svg>
     </button>
     ${bubble}
-  </div>`
+  `
+  attachTeacherWindowControls()
 }
 
-function captureCodeSelection() {
+function attachTeacherWindowControls() {
+  const bubble = teacherRoot.querySelector('.teacher-bubble')
+  if (!bubble || !state.teacherBox) return
+  const begin = (event, mode) => {
+    if (event.button !== 0) return
+    if (mode === 'drag' && event.target.closest?.('[data-teacher-action]')) return
+    event.preventDefault()
+    event.stopPropagation()
+    const start = { x: event.clientX, y: event.clientY, ...state.teacherBox }
+    const move = (pointer) => {
+      const dx = pointer.clientX - start.x
+      const dy = pointer.clientY - start.y
+      const box = { ...state.teacherBox }
+      if (mode === 'drag') {
+        box.left = start.left + dx
+        box.top = start.top + dy
+      } else {
+        box.width = start.width + dx
+        box.height = start.height + dy
+      }
+      box.width = Math.max(240, Math.min(window.innerWidth - 16, box.width))
+      box.height = Math.max(150, Math.min(window.innerHeight - 16, box.height))
+      box.left = Math.max(8, Math.min(window.innerWidth - box.width - 8, box.left))
+      box.top = Math.max(8, Math.min(window.innerHeight - box.height - 8, box.top))
+      state.teacherBox = box
+      bubble.style.left = `${box.left}px`
+      bubble.style.top = `${box.top}px`
+      bubble.style.width = `${box.width}px`
+      bubble.style.height = `${box.height}px`
+    }
+    const end = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      document.body.classList.remove('is-teacher-window-moving')
+    }
+    document.body.classList.add('is-teacher-window-moving')
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
+  bubble.querySelector('[data-teacher-drag-handle]')?.addEventListener('pointerdown', (event) => begin(event, 'drag'))
+  bubble.querySelector('[data-teacher-resize]')?.addEventListener('pointerdown', (event) => begin(event, 'resize'))
+}
+
+function captureCodeSelection(mousePoint = null) {
   const selection = window.getSelection()
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
   const range = selection.getRangeAt(0)
@@ -665,14 +725,18 @@ function captureCodeSelection() {
   const rects = [...range.getClientRects()].filter((item) => item.width > 0 && item.height > 0)
   const rect = rects.at(-1) || range.getBoundingClientRect()
   if (!rect.width && !rect.height) return
+  const anchor = mousePoint && Number.isFinite(mousePoint.x) && Number.isFinite(mousePoint.y)
+    ? { x: mousePoint.x + 9, y: mousePoint.y + 9 }
+    : { x: rect.right + 8, y: rect.bottom + 7 }
   state.codeSelection = {
     slug: state.selectedSlug,
     language: state.referenceLanguage,
     selectedCode: selectedCode.slice(0, 5000),
     contextCode: codeBlock.querySelector('code')?.textContent || '',
-    rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
-    above: rect.bottom + 320 > window.innerHeight && rect.top > 250
+    anchor,
+    above: anchor.y + 240 > window.innerHeight && anchor.y > 180
   }
+  state.teacherBox = null
   state.teacherOpen = false
   state.teacherLoading = false
   state.teacherResult = ''
@@ -723,6 +787,7 @@ function clearCodeTeacher() {
   state.teacherLoading = false
   state.teacherResult = ''
   state.teacherError = ''
+  state.teacherBox = null
   renderCodeTeacher()
 }
 
@@ -1351,7 +1416,8 @@ document.addEventListener('mousedown', (event) => {
 
 document.addEventListener('mouseup', (event) => {
   if (teacherRoot.contains(event.target)) return
-  window.setTimeout(() => captureCodeSelection(), 0)
+  const point = { x: event.clientX, y: event.clientY }
+  window.setTimeout(() => captureCodeSelection(point), 0)
 })
 
 document.addEventListener('keyup', () => {
@@ -1370,7 +1436,10 @@ app.addEventListener('scroll', () => {
 }, { passive: true })
 
 window.addEventListener('resize', () => {
-  if (state.codeSelection) clearCodeTeacher()
+  if (!state.codeSelection) return
+  state.codeSelection.anchor.x = Math.max(14, Math.min(window.innerWidth - 14, state.codeSelection.anchor.x))
+  state.codeSelection.anchor.y = Math.max(14, Math.min(window.innerHeight - 14, state.codeSelection.anchor.y))
+  renderCodeTeacher()
 })
 
 document.addEventListener('input', (event) => {
