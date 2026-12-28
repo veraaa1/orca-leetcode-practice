@@ -619,14 +619,64 @@ function applyCodeTeacherMark() {
   code?.classList.add('is-teacher-source')
 }
 
+function buildTextRange(root, startOffset, endOffset) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let cursor = 0
+  let startNode = null
+  let startLocal = 0
+  let endNode = null
+  let endLocal = 0
+  let node
+  while ((node = walker.nextNode())) {
+    const length = node.textContent?.length || 0
+    const next = cursor + length
+    if (!startNode && startOffset >= cursor && startOffset <= next) {
+      startNode = node
+      startLocal = startOffset - cursor
+    }
+    if (!endNode && endOffset >= cursor && endOffset <= next) {
+      endNode = node
+      endLocal = endOffset - cursor
+    }
+    cursor = next
+    if (startNode && endNode) break
+  }
+  if (!startNode || !endNode) return null
+  const range = document.createRange()
+  range.setStart(startNode, startLocal)
+  range.setEnd(endNode, endLocal)
+  return range
+}
+
+function applyCodeTeacherHighlight() {
+  const registry = globalThis.CSS?.highlights
+  const HighlightConstructor = globalThis.Highlight
+  if (!registry || typeof HighlightConstructor !== 'function') return
+  if (!state.codeSelection) {
+    registry.delete('orca-teacher-code')
+    return
+  }
+  let range = state.codeSelection.range
+  if (!range || !range.startContainer.isConnected || !range.endContainer.isConnected) {
+    const code = document.querySelector('.ref-code code')
+    if (!code) return
+    range = buildTextRange(code, state.codeSelection.startOffset, state.codeSelection.endOffset)
+    if (!range) return
+    state.codeSelection.range = range
+  }
+  registry.set('orca-teacher-code', new HighlightConstructor(range))
+}
+
 function renderCodeTeacher() {
   const selected = state.codeSelection
   if (!selected) {
     teacherRoot.innerHTML = ''
     applyCodeTeacherMark()
+    applyCodeTeacherHighlight()
     return
   }
   applyCodeTeacherMark()
+  applyCodeTeacherHighlight()
   const anchorX = Math.max(14, Math.min(window.innerWidth - 14, selected.anchor.x))
   const anchorY = Math.max(14, Math.min(window.innerHeight - 14, selected.anchor.y))
   const body = state.teacherLoading
@@ -720,7 +770,8 @@ function captureCodeSelection(mousePoint = null) {
   const anchorNode = range.commonAncestorContainer
   const element = anchorNode.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode.parentElement
   const codeBlock = element?.closest('.ref-code')
-  const selectedCode = selection.toString().replace(/\r/g, '').trim()
+  const rawSelectedCode = selection.toString().replace(/\r/g, '')
+  const selectedCode = rawSelectedCode.trim()
   if (!codeBlock || selectedCode.length < 6) return
   const rects = [...range.getClientRects()].filter((item) => item.width > 0 && item.height > 0)
   const rect = rects.at(-1) || range.getBoundingClientRect()
@@ -728,11 +779,27 @@ function captureCodeSelection(mousePoint = null) {
   const anchor = mousePoint && Number.isFinite(mousePoint.x) && Number.isFinite(mousePoint.y)
     ? { x: mousePoint.x + 9, y: mousePoint.y + 9 }
     : { x: rect.right + 8, y: rect.bottom + 7 }
+  const codeElement = codeBlock.querySelector('code')
+  let startOffset = 0
+  let endOffset = rawSelectedCode.length
+  if (codeElement) {
+    const startRange = document.createRange()
+    startRange.selectNodeContents(codeElement)
+    startRange.setEnd(range.startContainer, range.startOffset)
+    const endRange = document.createRange()
+    endRange.selectNodeContents(codeElement)
+    endRange.setEnd(range.endContainer, range.endOffset)
+    startOffset = startRange.toString().replace(/\r/g, '').length
+    endOffset = endRange.toString().replace(/\r/g, '').length
+  }
   state.codeSelection = {
     slug: state.selectedSlug,
     language: state.referenceLanguage,
     selectedCode: selectedCode.slice(0, 5000),
-    contextCode: codeBlock.querySelector('code')?.textContent || '',
+    contextCode: codeElement?.textContent || '',
+    startOffset,
+    endOffset,
+    range: range.cloneRange(),
     anchor,
     above: anchor.y + 240 > window.innerHeight && anchor.y > 180
   }
