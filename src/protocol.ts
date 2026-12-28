@@ -47,6 +47,21 @@ export interface AuthStatus {
   connectionState?: 'extension-connected' | 'waiting-cookie'
 }
 
+export interface TutorConfig {
+  configured: boolean
+  provider: 'deepseek' | 'openai' | 'custom'
+  baseUrl: string
+  model: string
+  hasKey: boolean
+}
+
+export interface TutorResponse {
+  configured: boolean
+  material?: LearningMaterial
+  model?: string
+  cached?: boolean
+}
+
 export interface RunCaseResult {
   index: number
   input: string
@@ -85,6 +100,12 @@ declare module 'orca' {
     'catalog.refresh': { output: CatalogResponse }
     'problem.get': { input: { slug: string }; output: ProblemDetail }
     'progress.list': { output: Record<string, ProgressEntry> }
+    'tutor.config.get': { output: TutorConfig }
+    'tutor.config.save': {
+      input: { provider: TutorConfig['provider']; baseUrl: string; model: string; apiKey?: string }
+      output: TutorConfig
+    }
+    'tutor.get': { input: { slug: string }; output: TutorResponse }
     'practice.run': {
       input: { slug: string; language: Language; code: string }
       output: RunResult

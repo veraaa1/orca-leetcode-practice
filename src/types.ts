@@ -36,4 +36,6 @@ export interface LearningMaterial {
   python: string
   javascript: string
   source: string
+  origin?: 'ai-tutor' | 'leetcode'
+  model?: string
 }

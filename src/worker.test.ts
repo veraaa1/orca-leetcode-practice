@@ -165,3 +165,43 @@ test('extracts the requested language and a code-free explanation from online ar
   assert.match(explanation, /先解释算法/)
   assert.equal(/var solve|def solve|```/.test(explanation), false)
 })
+
+test('parses the AI tutor JSON and strips code fences', () => {
+  const parsed = workerModule.parseTutorResponse(
+    JSON.stringify({
+      explanation: '## 一句话看懂\n\n用累计和查看以前是否出现过目标差值，这样每个元素只处理一次。\n\n## 核心想法\n\n用一个哈希表记住以前走到哪里、各到过多少次。每次先查再记录，因此重复位置也会被正确统计。',
+      javascript: '```javascript\nvar solve = (x) => x;\n```',
+      python: '```python\ndef solve(x):\n    return x\n```'
+    })
+  )
+  assert.equal(parsed.javascript, 'var solve = (x) => x;')
+  assert.equal(parsed.python, 'def solve(x):\n    return x')
+  assert.match(parsed.explanation, /一句话看懂/)
+})
+
+test('stores an OpenAI-compatible tutor config and encrypted API key', async () => {
+  const host = mockHost({ storage: {}, secrets: {} })
+  const worker = await mountWorker(workerModule, { host })
+  try {
+    const initial = await worker.request('tutor.config.get', undefined)
+    assert.equal(initial.provider, 'deepseek')
+    assert.equal(initial.configured, false)
+    const saved = await worker.request('tutor.config.save', {
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'qwen-local',
+      apiKey: 'test-secret-key'
+    })
+    assert.equal(saved.configured, true)
+    assert.equal(saved.hasKey, true)
+    assert.equal(saved.model, 'qwen-local')
+    assert.equal(host.data().secrets['ai.tutor.apiKey.v1'], 'test-secret-key')
+    assert.deepEqual(host.data().storage['ai.tutor.config.v1'], {
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'qwen-local'
+    })
+  } finally {
+    await worker.deactivate()
+  }
+})

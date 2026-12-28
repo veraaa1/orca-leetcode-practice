@@ -22,6 +22,10 @@ const state = {
   loginNotice: '',
   sessionInput: '',
   logoutConfirmUntil: 0,
+  tutorConfig: { configured: false, provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', hasKey: false },
+  showAiConfig: false,
+  tutorLoading: '',
+  tutorErrors: {},
   catalog: [],
   catalogSource: 'bundled',
   catalogFetchedAt: null,
@@ -463,6 +467,7 @@ function renderHome() {
         </div>
       </div>
       <div class="command-actions">
+        <button type="button" class="nav-ai-chip${state.tutorConfig.configured ? ' is-ready' : ''}" data-action="open-ai-config" aria-label="配置 AI 导师" title="${state.tutorConfig.configured ? `AI 导师：${escapeHtml(state.tutorConfig.model)}` : '配置 AI 导师'}"><span aria-hidden="true"></span>AI</button>
         <button type="button" class="nav-icon-btn" data-action="refresh-catalog" aria-label="刷新题单" title="从力扣刷新热题 100" ${state.refreshing ? 'disabled' : ''}>${state.refreshing ? '◌' : '↻'}</button>
         <span class="nav-divider" aria-hidden="true"></span>
         <div class="nav-user" title="${escapeHtml(state.auth.username || '已登录力扣')}">${avatarHtml(state.auth)}<span class="nav-username">${escapeHtml(state.auth.username || '已登录')}</span></div>
@@ -508,6 +513,27 @@ function loginHtml() {
   </div>`
 }
 
+function aiConfigModalHtml() {
+  const config = state.tutorConfig
+  return `<div class="ai-modal-backdrop">
+    <section class="ai-config-card" role="dialog" aria-modal="true" aria-label="配置 AI 导师">
+      <header class="ai-config-head">
+        <span class="ai-config-glyph" aria-hidden="true"><i></i></span>
+        <div><div class="eyebrow">AI TUTOR LINK</div><h2>配置 AI 导师</h2></div>
+        <button type="button" class="nav-icon-btn ai-config-close" data-action="close-ai-config" aria-label="关闭">×</button>
+      </header>
+      <div class="ai-config-body">
+        <label class="ai-field"><span>服务商</span><select id="ai-provider" class="form-input"><option value="deepseek"${config.provider === 'deepseek' ? ' selected' : ''}>DeepSeek</option><option value="openai"${config.provider === 'openai' ? ' selected' : ''}>OpenAI</option><option value="custom"${config.provider === 'custom' ? ' selected' : ''}>自定义 OpenAI 兼容接口</option></select></label>
+        <label class="ai-field"><span>接口地址</span><input id="ai-base-url" class="form-input" type="url" value="${escapeHtml(config.baseUrl)}" spellcheck="false" autocomplete="off" /></label>
+        <label class="ai-field"><span>模型</span><input id="ai-model" class="form-input" type="text" value="${escapeHtml(config.model)}" spellcheck="false" autocomplete="off" /></label>
+        <label class="ai-field"><span>API Key</span><input id="ai-api-key" class="form-input" type="password" value="" placeholder="${config.hasKey ? '已加密保存，留空保持不变' : '输入 API Key'}" autocomplete="new-password" /></label>
+        <p class="ai-config-note">${config.hasKey ? '当前 API Key 已保存在 Orca 加密 secrets。' : 'API Key 只保存在 Orca 加密 secrets，不会写入讲解缓存。'} 自定义本机 localhost 接口可以不填。</p>
+      </div>
+      <footer class="ai-config-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="close-ai-config">取消</button><button id="ai-save-button" type="button" class="btn btn-primary btn-sm" data-action="save-ai-config">保存配置</button></footer>
+    </section>
+  </div>`
+}
+
 function problemHeaderHtml(detail) {
   const difficulty = detail.difficulty.toLowerCase()
   return `<header class="page problem-head">
@@ -543,22 +569,41 @@ function statementHtml(detail) {
   </section>`
 }
 
+function tutorBanner(detail, subtitle = '只用白话讲清最优方案') {
+  return `<section class="ai-tutor-banner"><span class="ai-tutor-glyph" aria-hidden="true"><i></i></span><div><div class="eyebrow">AI MENTOR // OPTIMAL</div><strong>${escapeHtml(subtitle)}</strong></div><span class="ai-tutor-model">${escapeHtml(detail.learning.model || state.tutorConfig.model || 'AI')}</span></section>`
+}
+
+function tutorPendingHtml(detail, compact = false) {
+  if (state.tutorLoading === detail.slug) {
+    return `<div class="card ai-tutor-loading"><span class="ai-orbit" aria-hidden="true"></span><div><strong>AI 导师正在备课</strong><span>正在寻找最优算法、组织白话讲解并校验答案…</span></div></div>`
+  }
+  if (state.tutorErrors[detail.slug]) {
+    return `<div class="callout callout-danger"><span class="callout-icon">!</span><div><strong>AI 导师生成失败</strong><span>${escapeHtml(state.tutorErrors[detail.slug])}</span></div></div><button type="button" class="btn btn-secondary btn-sm" data-action="retry-tutor">重新生成</button>`
+  }
+  if (!state.tutorConfig.configured) {
+    return `<section class="card ai-tutor-empty"><span class="ai-tutor-glyph" aria-hidden="true"><i></i></span><strong>连接 AI 导师</strong><span>配置模型后，这里只展示最优时间与空间复杂度的白话讲解和对应答案。</span><button type="button" class="btn btn-primary btn-sm" data-action="open-ai-config">配置 AI 导师</button></section>`
+  }
+  return compact ? '' : `<div class="card ai-tutor-loading"><span class="ai-orbit" aria-hidden="true"></span><div><strong>准备生成…</strong></div></div>`
+}
+
 function ideaHtml(detail) {
-  return `<div class="callout callout-accent"><span class="callout-icon">✦</span><div><strong>先想清楚再写代码</strong><span>先说出状态、每一步的选择和最坏情况，再对照完整分析。</span></div></div>
-    <section class="card"><article class="markdown">${renderMarkdown(detail.learning.explanation || '这道题的思路说明暂不可用。')}</article></section>`
+  if (!detail.learning.explanation) return tutorPendingHtml(detail)
+  return `${tutorBanner(detail)}
+    <section class="card ai-tutor-content"><article class="markdown">${renderMarkdown(detail.learning.explanation)}</article></section>`
 }
 
 function solutionHtml(detail) {
   const language = state.referenceLanguage
   const code = language === 'python' ? detail.learning.python : detail.learning.javascript
-  return `<div class="callout callout-neutral"><span class="callout-icon">◎</span><div><strong>带着问题读题解</strong><span>重点看状态如何更新、循环何时结束，以及边界条件放在哪里。</span></div></div>
-    <section class="card">
+  if (!code) return tutorPendingHtml(detail)
+  return `${tutorBanner(detail, '与白话思路一致的最优答案')}
+    <section class="card ai-tutor-content">
       <div class="ref-toolbar" style="margin-bottom:9px">
         <select id="reference-language" class="select" aria-label="参考代码语言" style="max-width:150px"><option value="javascript"${language === 'javascript' ? ' selected' : ''}>JavaScript</option><option value="python"${language === 'python' ? ' selected' : ''}>Python 3</option></select>
         <button type="button" class="btn btn-secondary btn-sm" data-action="copy-reference">复制代码</button>
       </div>
-      ${code ? `<pre class="ref-code" tabindex="0" aria-label="${escapeHtml(languageLabel(language))} 参考代码"><code>${highlightCode(code, language)}</code></pre>` : `<div class="callout callout-warning"><span class="callout-icon">!</span><div><strong>暂未提取到 ${escapeHtml(languageLabel(language))} 代码</strong><span>可以在力扣原题解中查看完整内容。</span></div></div>`}
-      <div class="row row-between row-wrap small muted" style="margin-top:10px"><span>题解与代码来自力扣线上社区内容</span><div class="row"><button type="button" class="btn btn-ghost btn-sm" data-action="open-external" data-url="${escapeHtml(detail.learning.source)}">查看力扣原题解</button></div></div>
+      <pre class="ref-code" tabindex="0" aria-label="${escapeHtml(languageLabel(language))} AI 导师答案"><code>${highlightCode(code, language)}</code></pre>
+      <div class="row row-between row-wrap small muted" style="margin-top:10px"><span>AI 导师生成 · 已通过力扣公开样例自动校验</span><span>${escapeHtml(detail.learning.model || state.tutorConfig.model || '')}</span></div>
     </section>`
 }
 
@@ -649,7 +694,8 @@ function renderSelected() {
 function render({ keepScroll = true } = {}) {
   const previousScroll = keepScroll ? app.scrollTop : 0
   hideCompletions()
-  app.innerHTML = !state.auth.signedIn ? loginHtml() : state.selectedSlug ? renderSelected() : renderHome()
+  const page = !state.auth.signedIn ? loginHtml() : state.selectedSlug ? renderSelected() : renderHome()
+  app.innerHTML = `${page}${state.showAiConfig && state.auth.signedIn ? aiConfigModalHtml() : ''}`
   app.scrollTop = previousScroll
   attachEditor()
 }
@@ -668,7 +714,7 @@ async function enterSignedInState(auth) {
   state.loginNotice = ''
   state.sessionInput = ''
   persistState()
-  await Promise.allSettled([loadCatalog(), loadProgress()])
+  await Promise.allSettled([loadCatalog(), loadProgress(), loadTutorConfig()])
   render({ keepScroll: false })
   if (state.selectedSlug && !state.details[state.selectedSlug]) void loadProblem(state.selectedSlug)
 }
@@ -804,6 +850,64 @@ async function loadProgress() {
   }
 }
 
+async function loadTutorConfig() {
+  try {
+    state.tutorConfig = await request('tutor.config.get')
+  } catch (error) {
+    toast(`读取 AI 导师配置失败：${errorMessage(error)}`)
+  }
+}
+
+async function loadTutor(slug) {
+  const detail = selectedDetail()
+  if (!detail || !state.tutorConfig.configured || state.tutorLoading === slug) return
+  if (detail.learning.explanation && detail.learning.javascript && detail.learning.python) return
+  state.tutorLoading = slug
+  delete state.tutorErrors[slug]
+  render()
+  try {
+    const response = await request('tutor.get', { slug }, { timeoutMs: 120_000 })
+    if (!response.configured) {
+      state.tutorConfig.configured = false
+      return
+    }
+    if (response.material) {
+      const current = state.details[slug]
+      if (current) state.details[slug] = { ...current, learning: response.material }
+    }
+  } catch (error) {
+    state.tutorErrors[slug] = errorMessage(error)
+  } finally {
+    state.tutorLoading = ''
+    render()
+  }
+}
+
+async function saveAiConfig() {
+  const provider = document.getElementById('ai-provider')?.value || 'deepseek'
+  const baseUrl = document.getElementById('ai-base-url')?.value || ''
+  const model = document.getElementById('ai-model')?.value || ''
+  const apiKey = document.getElementById('ai-api-key')?.value || ''
+  const button = document.getElementById('ai-save-button')
+  if (button) {
+    button.disabled = true
+    button.textContent = '保存中…'
+  }
+  try {
+    state.tutorConfig = await request('tutor.config.save', { provider, baseUrl, model, apiKey })
+    state.showAiConfig = false
+    toast('AI 导师配置已保存')
+    render()
+    if (state.selectedSlug && ['idea', 'solution'].includes(state.activeTab)) void loadTutor(state.selectedSlug)
+  } catch (error) {
+    toast(`保存失败：${errorMessage(error)}`)
+    if (button) {
+      button.disabled = false
+      button.textContent = '保存配置'
+    }
+  }
+}
+
 async function loadProblem(slug) {
   if (!slug) return
   state.loadingSlug = slug
@@ -817,6 +921,7 @@ async function loadProblem(slug) {
   } finally {
     if (state.loadingSlug === slug) state.loadingSlug = ''
     render()
+    if (['idea', 'solution'].includes(state.activeTab) && state.details[slug] && state.tutorConfig.configured) void loadTutor(slug)
   }
 }
 
@@ -959,7 +1064,26 @@ async function copyAndOpenLeetCode() {
 
 async function handleAction(target) {
   const action = target.dataset.action
-  if (action === 'connect-leetcode') {
+  if (action === 'open-ai-config') {
+    state.showAiConfig = true
+    render()
+  } else if (action === 'close-ai-config') {
+    state.showAiConfig = false
+    render()
+  } else if (action === 'save-ai-config') {
+    await saveAiConfig()
+  } else if (action === 'retry-tutor') {
+    if (state.selectedSlug) {
+      const detail = selectedDetail()
+      if (detail) {
+        state.details[detail.slug] = {
+          ...detail,
+          learning: { explanation: '', javascript: '', python: '', source: '', origin: 'ai-tutor' }
+        }
+      }
+      void loadTutor(state.selectedSlug)
+    }
+  } else if (action === 'connect-leetcode') {
     await connectLeetCode()
   } else if (action === 'open-leetcode-login') {
     try {
@@ -990,6 +1114,7 @@ async function handleAction(target) {
     state.completion = null
     persistState()
     render()
+    if (['idea', 'solution'].includes(state.activeTab) && state.tutorConfig.configured && state.selectedSlug) void loadTutor(state.selectedSlug)
   } else if (action === 'toggle-hints') {
     state.showHints = !state.showHints
     render()
@@ -1031,6 +1156,11 @@ async function handleAction(target) {
 }
 
 document.addEventListener('click', (event) => {
+  if (event.target.classList?.contains('ai-modal-backdrop')) {
+    state.showAiConfig = false
+    render()
+    return
+  }
   const anchor = event.target.closest?.('a[href]')
   if (anchor) {
     event.preventDefault()
@@ -1062,7 +1192,18 @@ document.addEventListener('input', (event) => {
 
 document.addEventListener('change', (event) => {
   const target = event.target
-  if (target.id === 'difficulty-filter') {
+  if (target.id === 'ai-provider') {
+    const presets = {
+      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+      custom: { baseUrl: '', model: '' }
+    }
+    const preset = presets[target.value] || presets.custom
+    const base = document.getElementById('ai-base-url')
+    const model = document.getElementById('ai-model')
+    if (base) base.value = preset.baseUrl
+    if (model) model.value = preset.model
+  } else if (target.id === 'difficulty-filter') {
     state.difficulty = target.value
     renderCatalogResults()
   } else if (target.id === 'group-filter') {

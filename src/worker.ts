@@ -9,11 +9,16 @@ import type {
   ProblemDetail,
   ProgressEntry,
   RunCaseResult,
-  RunResult
+  RunResult,
+  TutorConfig,
+  TutorResponse
 } from './protocol'
 import type { CatalogItem, LearningMaterial, ProblemMetadata } from './types'
 
 const SECRET_KEY = 'leetcode.session.v1'
+const TUTOR_CONFIG_KEY = 'ai.tutor.config.v1'
+const TUTOR_API_KEY_SECRET = 'ai.tutor.apiKey.v1'
+const TUTOR_PROMPT_VERSION = '1'
 const GRAPHQL_URL = 'https://leetcode.cn/graphql/'
 const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
 const ONLINE_RUN_TIMEOUT_MS = 108_000
@@ -565,26 +570,246 @@ async function onlineLearningMaterial(client: LeetCodeMcpClient, slug: string): 
   return { explanation, javascript, python, source }
 }
 
+interface StoredTutorConfig {
+  provider: TutorConfig['provider']
+  baseUrl: string
+  model: string
+}
+
+interface GeneratedTutor {
+  explanation: string
+  javascript: string
+  python: string
+}
+
+const TUTOR_PRESETS: Record<Exclude<TutorConfig['provider'], 'custom'>, { baseUrl: string; model: string }> = {
+  deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' }
+}
+
+async function readTutorConfig(orca: OrcaWorkerApi): Promise<TutorConfig> {
+  const stored = await orca.storage.get(TUTOR_CONFIG_KEY)
+  const config = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? (stored as unknown as StoredTutorConfig)
+    : { provider: 'deepseek' as const, ...TUTOR_PRESETS.deepseek }
+  const apiKey = await orca.secrets.get(TUTOR_API_KEY_SECRET)
+  const hasKey = Boolean(apiKey)
+  return {
+    provider: config.provider || 'deepseek',
+    baseUrl: config.baseUrl || TUTOR_PRESETS.deepseek.baseUrl,
+    model: config.model || TUTOR_PRESETS.deepseek.model,
+    hasKey,
+    configured: Boolean(config.baseUrl && config.model && (hasKey || config.provider === 'custom'))
+  }
+}
+
+async function saveTutorConfig(
+  orca: OrcaWorkerApi,
+  input: { provider: TutorConfig['provider']; baseUrl: string; model: string; apiKey?: string }
+): Promise<TutorConfig> {
+  let baseUrl = input.baseUrl.trim().replace(/\/+$/, '')
+  let model = input.model.trim()
+  if (input.provider !== 'custom') {
+    const preset = TUTOR_PRESETS[input.provider]
+    baseUrl = baseUrl || preset.baseUrl
+    model = model || preset.model
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(baseUrl)
+  } catch {
+    throw new Error('AI 接口地址不正确')
+  }
+  const localHttp = parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname)
+  if (parsed.protocol !== 'https:' && !localHttp) throw new Error('AI 接口必须使用 HTTPS；本机 localhost 可使用 HTTP')
+  if (!model) throw new Error('请填写模型名称')
+  const apiKey = input.apiKey?.trim()
+  if (apiKey) await orca.secrets.set(TUTOR_API_KEY_SECRET, apiKey)
+  const stored: StoredTutorConfig = { provider: input.provider, baseUrl, model }
+  await orca.storage.set(
+    TUTOR_CONFIG_KEY,
+    stored as unknown as Parameters<OrcaWorkerApi['storage']['set']>[1]
+  )
+  return readTutorConfig(orca)
+}
+
+function stripOuterFence(value: string): string {
+  const trimmed = value.trim()
+  const fenced = /^```(?:json|javascript|js|python|py)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed)
+  return fenced ? fenced[1].trim() : trimmed
+}
+
+export function parseTutorResponse(content: string): GeneratedTutor {
+  let text = stripOuterFence(content)
+  if (!text.startsWith('{')) {
+    const start = text.indexOf('{')
+    const end = text.lastIndexOf('}')
+    if (start >= 0 && end > start) text = text.slice(start, end + 1)
+  }
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    throw new Error('AI 导师返回内容不是有效 JSON')
+  }
+  const explanation = String(parsed.explanation || '').trim()
+  const javascript = stripOuterFence(String(parsed.javascript || ''))
+  const python = stripOuterFence(String(parsed.python || ''))
+  if (explanation.length < 80) throw new Error('AI 导师没有返回完整的白话讲解')
+  if (!javascript || !python) throw new Error('AI 导师没有返回完整的 JavaScript/Python 答案')
+  return { explanation, javascript, python }
+}
+
+async function chatCompletion(
+  config: StoredTutorConfig,
+  apiKey: string,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+): Promise<string> {
+  const endpoint = /\/chat\/completions$/.test(config.baseUrl)
+    ? config.baseUrl
+    : `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const request = async (withJsonMode: boolean): Promise<Response> =>
+    fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {})
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        temperature: 0.2,
+        max_tokens: 4096,
+        ...(withJsonMode ? { response_format: { type: 'json_object' } } : {})
+      }),
+      signal: AbortSignal.timeout(55_000)
+    })
+
+  let response = await request(true)
+  if (!response.ok && response.status === 400) response = await request(false)
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 500)
+    throw new Error(`AI 接口返回 HTTP ${response.status}${detail ? `：${detail}` : ''}`)
+  }
+  const payload = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>
+  }
+  const content = payload.choices?.[0]?.message?.content
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((part) => part.text || '').join('')
+      : ''
+  if (!text.trim()) throw new Error('AI 接口没有返回内容')
+  return text
+}
+
+function tutorMessages(detail: ProblemDetail): Array<{ role: 'system' | 'user'; content: string }> {
+  return [
+    {
+      role: 'system',
+      content: `你是耐心、直白的算法启蒙导师。只讲解在题目约束下时间复杂度和空间复杂度达到最优的方案，不要用低效暴力法铺垫。\n\n用最大白话解释：\n1. 先用一句话说明本质；\n2. 用生活化类比或直观画面解释核心数据结构/状态；\n3. 按代码执行顺序一步步说明；\n4. 用一个小例子手动走一遍；\n5. 明确给出最优时间复杂度、空间复杂度，并解释为什么达到最优以及必要的取舍。\n\n避免只丢术语；遇到术语先用白话解释。Markdown 标题使用“一句话看懂 / 核心想法 / 一步步怎么做 / 例子走一遍 / 为什么这是最优 / 复杂度”。不要提社区题解，不要给多个备选方案，不要输出与最优方案无关的内容。\n\n同时给出与这份讲解完全对应的 JavaScript 和 Python 3 LeetCode 答案。代码必须保留题目模板要求的函数名或类名，直接可运行。只返回 JSON 对象：{"explanation":"Markdown 讲解","javascript":"完整代码","python":"完整代码"}。`
+    },
+    {
+      role: 'user',
+      content: `题目：${detail.id}. ${detail.titleZh}（${detail.titleEn}）\n\n题目描述：\n${detail.statement.slice(0, 18_000)}\n\nJavaScript 模板：\n${detail.starterJavascript}\n\nPython 模板：\n${detail.starterPython}`
+    }
+  ]
+}
+
+async function validateTutorCode(
+  client: LeetCodeMcpClient,
+  slug: string,
+  language: 'javascript' | 'python3',
+  code: string
+): Promise<{ passed: boolean; message: string }> {
+  try {
+    const payload = await client.callTool('run_code', {
+      titleSlug: slug,
+      lang: language,
+      typedCode: code,
+      timeoutMs: 24_000,
+      pollIntervalMs: 750
+    }, 28_000)
+    const result = normalizeOnlineResult(payload, 'run')
+    return { passed: result.passed, message: result.message || result.status || '未通过' }
+  } catch (error) {
+    return { passed: false, message: errorText(error) }
+  }
+}
+
+async function generateTutorMaterial(orca: OrcaWorkerApi, slug: string): Promise<TutorResponse> {
+  const status = await readTutorConfig(orca)
+  if (!status.configured) return { configured: false }
+  const stored = await orca.storage.get(TUTOR_CONFIG_KEY)
+  const config = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? (stored as unknown as StoredTutorConfig)
+    : { provider: 'deepseek' as const, ...TUTOR_PRESETS.deepseek }
+  const apiKey = (await orca.secrets.get(TUTOR_API_KEY_SECRET)) || ''
+  const cacheKey = `ai.tutor.v${TUTOR_PROMPT_VERSION}.${slug}.${encodeURIComponent(config.model)}`
+  const cached = await orca.storage.get(cacheKey)
+  if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
+    const material = cached as unknown as LearningMaterial
+    if (material.explanation && material.javascript && material.python) {
+      return { configured: true, material, model: config.model, cached: true }
+    }
+  }
+
+  const detail = await problemDetail(orca, slug)
+  const messages = tutorMessages(detail)
+  const first = await chatCompletion(config, apiKey, messages)
+  let generated = parseTutorResponse(first)
+  const client = await mcpFor(orca)
+  const [jsCheck, pyCheck] = await Promise.all([
+    validateTutorCode(client, slug, 'javascript', generated.javascript),
+    validateTutorCode(client, slug, 'python3', generated.python)
+  ])
+
+  if (!jsCheck.passed || !pyCheck.passed) {
+    const repair = await chatCompletion(config, apiKey, [
+      ...messages,
+      { role: 'assistant', content: first },
+      {
+        role: 'user',
+        content: `力扣公开样例自动校验失败：JavaScript=${jsCheck.message}；Python=${pyCheck.message}。请修正代码并重新返回完整 JSON，explanation 也必须与修正后的最优方案一致，不要只返回补丁。`
+      }
+    ])
+    generated = parseTutorResponse(repair)
+    const [fixedJs, fixedPy] = await Promise.all([
+      validateTutorCode(client, slug, 'javascript', generated.javascript),
+      validateTutorCode(client, slug, 'python3', generated.python)
+    ])
+    if (!fixedJs.passed || !fixedPy.passed) {
+      throw new Error(`AI 导师答案仍未通过力扣公开样例：JavaScript=${fixedJs.message}；Python=${fixedPy.message}`)
+    }
+  }
+
+  const material: LearningMaterial = {
+    ...generated,
+    source: '',
+    origin: 'ai-tutor',
+    model: config.model
+  }
+  await orca.storage.set(
+    cacheKey,
+    material as unknown as Parameters<OrcaWorkerApi['storage']['set']>[1]
+  )
+  return { configured: true, material, model: config.model, cached: false }
+}
+
 async function problemDetail(orca: OrcaWorkerApi, slug: string): Promise<ProblemDetail> {
   const cached = problemCache.get(slug)
   if (cached) return cached
-  const client = await mcpFor(orca)
   const question = await fetchQuestion(slug)
   const snippets = Object.fromEntries((question.codeSnippets || []).map((snippet) => [snippet.langSlug || '', snippet.code || '']))
   const metadata = question.metaData ? (JSON.parse(question.metaData) as ProblemMetadata) : ({} as ProblemMetadata)
   const summary = catalogCache?.items.find((item) => item.slug === slug)
-  let learning: LearningMaterial
-  let learningNotice = ''
-  try {
-    learning = await onlineLearningMaterial(client, slug)
-  } catch (error) {
-    learning = {
-      explanation: '力扣题解暂时无法读取。题目描述、编辑器和在线运行仍可使用。',
-      javascript: '',
-      python: '',
-      source: `https://leetcode.cn/problems/${slug}/solutions/`
-    }
-    learningNotice = `题解加载失败：${errorText(error)}`
+  const learning: LearningMaterial = {
+    explanation: '',
+    javascript: '',
+    python: '',
+    source: '',
+    origin: 'ai-tutor'
   }
   const detail: ProblemDetail = {
     id: summary?.id || String(question.questionFrontendId || ''),
@@ -602,7 +827,7 @@ async function problemDetail(orca: OrcaWorkerApi, slug: string): Promise<Problem
     learning,
     sourceUrl: `https://leetcode.cn/problems/${slug}/`,
     loadedFrom: 'live',
-    notice: learningNotice || undefined
+    notice: undefined
   }
   problemCache.set(slug, detail)
   return detail
@@ -774,6 +999,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('problem.get', async ({ slug }) => jsonValue(await problemDetail(orca, slug)))
 
   orca.panels.handle('progress.list', async () => officialProgress(await mcpFor(orca)))
+
+  orca.panels.handle('tutor.config.get', async () => jsonValue(await readTutorConfig(orca)))
+
+  orca.panels.handle('tutor.config.save', async (input) => jsonValue(await saveTutorConfig(orca, input)))
+
+  orca.panels.handle('tutor.get', async ({ slug }) => jsonValue(await generateTutorMaterial(orca, slug)))
 
   orca.panels.handle('practice.run', async (input) => runOnline(orca, input, 'run'))
 
