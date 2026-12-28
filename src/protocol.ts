@@ -62,6 +62,12 @@ export interface TutorResponse {
   cached?: boolean
 }
 
+export interface TutorSelectionResponse {
+  explanation: string
+  model: string
+  cached: boolean
+}
+
 export interface RunCaseResult {
   index: number
   input: string
@@ -106,6 +112,10 @@ declare module 'orca' {
       output: TutorConfig
     }
     'tutor.get': { input: { slug: string }; output: TutorResponse }
+    'tutor.explainSelection': {
+      input: { slug: string; selectedCode: string; contextCode: string; language: Language }
+      output: TutorSelectionResponse
+    }
     'practice.run': {
       input: { slug: string; language: Language; code: string }
       output: RunResult

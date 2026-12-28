@@ -184,6 +184,14 @@ test('parses the AI tutor JSON and strips code fences', () => {
   assert.match(parsed.explanation, /一句话看懂/)
 })
 
+test('parses a concise selected-code explanation', () => {
+  const explanation = workerModule.parseSelectionExplanation(
+    JSON.stringify({ explanation: '这段代码负责清理队伍。\n\n> **关键理解：** 新来的人更强也更晚离开，所以旧的弱选手不用再排队。' })
+  )
+  assert.match(explanation, /清理队伍/)
+  assert.match(explanation, /关键理解/)
+})
+
 test('stores an OpenAI-compatible tutor config and encrypted API key', async () => {
   const host = mockHost({ storage: {}, secrets: {} })
   const worker = await mountWorker(workerModule, { host })

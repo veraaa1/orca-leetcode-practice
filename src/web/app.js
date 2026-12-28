@@ -14,6 +14,10 @@ import { renderMarkdown } from './markdown.js'
 const WEB_STATE_KEY = 'web.panel.state.v2'
 const app = document.getElementById('app')
 const toastElement = document.getElementById('toast')
+const teacherRoot = document.createElement('div')
+teacherRoot.id = 'code-teacher-root'
+teacherRoot.className = 'code-teacher-root'
+document.body.append(teacherRoot)
 
 const state = {
   auth: { checking: true, signedIn: false, site: 'cn' },
@@ -26,6 +30,11 @@ const state = {
   showAiConfig: false,
   tutorLoading: '',
   tutorErrors: {},
+  codeSelection: null,
+  teacherOpen: false,
+  teacherLoading: false,
+  teacherResult: '',
+  teacherError: '',
   catalog: [],
   catalogSource: 'bundled',
   catalogFetchedAt: null,
@@ -602,6 +611,121 @@ function renderTutorExplanation(markdown) {
   return `<div class="ai-tutor-content card"><div class="tutor-sections">${sections}</div></div>`
 }
 
+function applyCodeTeacherMark() {
+  document.querySelectorAll('.ref-code.is-teacher-source').forEach((element) => element.classList.remove('is-teacher-source'))
+  if (!state.codeSelection) return
+  const code = document.querySelector('.ref-code')
+  code?.classList.add('is-teacher-source')
+}
+
+function renderCodeTeacher() {
+  const selected = state.codeSelection
+  if (!selected) {
+    teacherRoot.innerHTML = ''
+    applyCodeTeacherMark()
+    return
+  }
+  applyCodeTeacherMark()
+  const rect = selected.rect
+  const bubbleWidth = Math.min(310, window.innerWidth - 24)
+  const half = bubbleWidth / 2
+  const left = Math.max(20, Math.min(window.innerWidth - 20, rect.right || rect.left))
+  const top = selected.above ? rect.top - 6 : rect.bottom + 6
+  const align = left < half + 4 ? 'align-left' : left > window.innerWidth - half - 4 ? 'align-right' : 'align-center'
+  const body = state.teacherLoading
+    ? `<div class="teacher-bubble-loading"><span class="ai-orbit" aria-hidden="true"></span><span>老师正在看这段代码…</span></div>`
+    : state.teacherError
+      ? `<div class="teacher-bubble-error"><strong>还没讲出来</strong><span>${escapeHtml(state.teacherError)}</span><div class="row row-wrap">${!state.tutorConfig.configured ? '<button type="button" class="btn btn-primary btn-sm" data-teacher-action="open-config">配置 AI 导师</button>' : '<button type="button" class="btn btn-secondary btn-sm" data-teacher-action="retry">再讲一次</button>'}</div></div>`
+      : state.teacherResult
+        ? `<div class="markdown teacher-bubble-markdown">${renderMarkdown(state.teacherResult)}</div>`
+        : ''
+  const bubble = state.teacherOpen
+    ? `<section class="teacher-bubble" role="dialog" aria-label="AI 老师讲解" aria-live="polite">
+        <header class="teacher-bubble-head"><span class="teacher-mini-glyph" aria-hidden="true">✦</span><div><strong>AI 老师</strong><span>${escapeHtml(state.tutorConfig.model || '')}</span></div><button type="button" class="teacher-bubble-close" data-teacher-action="close" aria-label="关闭讲解">×</button></header>
+        <div class="teacher-bubble-body">${body}</div>
+      </section>`
+    : ''
+  teacherRoot.innerHTML = `<div class="code-teacher-anchor is-${align}${selected.above ? ' is-above' : ''}" style="left:${left}px;top:${top}px">
+    <button type="button" class="teacher-orb" data-teacher-action="explain" aria-label="AI 老师讲解选中代码" aria-expanded="${state.teacherOpen}" title="让 AI 老师讲讲这段代码">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5 12 5l9 4.5-9 4.5-9-4.5Z"/><path d="M7 12.2V16c3.2 1.8 6.8 1.8 10 0v-3.8"/><path d="M21 10v5"/></svg>
+    </button>
+    ${bubble}
+  </div>`
+}
+
+function captureCodeSelection() {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  const anchorNode = range.commonAncestorContainer
+  const element = anchorNode.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode.parentElement
+  const codeBlock = element?.closest('.ref-code')
+  const selectedCode = selection.toString().replace(/\r/g, '').trim()
+  if (!codeBlock || selectedCode.length < 6) return
+  const rects = [...range.getClientRects()].filter((item) => item.width > 0 && item.height > 0)
+  const rect = rects.at(-1) || range.getBoundingClientRect()
+  if (!rect.width && !rect.height) return
+  state.codeSelection = {
+    slug: state.selectedSlug,
+    language: state.referenceLanguage,
+    selectedCode: selectedCode.slice(0, 5000),
+    contextCode: codeBlock.querySelector('code')?.textContent || '',
+    rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+    above: rect.bottom + 320 > window.innerHeight && rect.top > 250
+  }
+  state.teacherOpen = false
+  state.teacherLoading = false
+  state.teacherResult = ''
+  state.teacherError = ''
+  renderCodeTeacher()
+}
+
+async function explainSelectedCode() {
+  const selected = state.codeSelection
+  if (!selected) return
+  if (state.teacherResult) {
+    state.teacherOpen = true
+    state.teacherError = ''
+    renderCodeTeacher()
+    return
+  }
+  state.teacherOpen = true
+  if (!state.tutorConfig.configured) {
+    state.teacherLoading = false
+    state.teacherError = '先连接 AI 导师，才能讲解选中的代码。'
+    renderCodeTeacher()
+    return
+  }
+  state.teacherLoading = true
+  state.teacherError = ''
+  renderCodeTeacher()
+  try {
+    const response = await request('tutor.explainSelection', selected, { timeoutMs: 90_000 })
+    state.teacherResult = response.explanation
+  } catch (error) {
+    state.teacherError = errorMessage(error)
+  } finally {
+    state.teacherLoading = false
+    renderCodeTeacher()
+  }
+}
+
+function closeCodeTeacherBubble() {
+  state.teacherOpen = false
+  state.teacherLoading = false
+  state.teacherError = ''
+  renderCodeTeacher()
+}
+
+function clearCodeTeacher() {
+  state.codeSelection = null
+  state.teacherOpen = false
+  state.teacherLoading = false
+  state.teacherResult = ''
+  state.teacherError = ''
+  renderCodeTeacher()
+}
+
 function ideaHtml(detail) {
   if (!detail.learning.explanation) return tutorPendingHtml(detail)
   return `${tutorBanner(detail)}
@@ -717,6 +841,7 @@ function render({ keepScroll = true } = {}) {
   app.innerHTML = `${page}${state.showAiConfig && state.auth.signedIn ? aiConfigModalHtml() : ''}`
   app.scrollTop = previousScroll
   attachEditor()
+  renderCodeTeacher()
 }
 
 function renderCatalogResults() {
@@ -1174,6 +1299,25 @@ async function handleAction(target) {
   }
 }
 
+teacherRoot.addEventListener('click', (event) => {
+  const target = event.target.closest?.('[data-teacher-action]')
+  if (!target) return
+  const action = target.dataset.teacherAction
+  if (action === 'explain') {
+    void explainSelectedCode()
+  } else if (action === 'close') {
+    closeCodeTeacherBubble()
+  } else if (action === 'retry') {
+    state.teacherResult = ''
+    state.teacherError = ''
+    void explainSelectedCode()
+  } else if (action === 'open-config') {
+    clearCodeTeacher()
+    state.showAiConfig = true
+    render()
+  }
+})
+
 document.addEventListener('click', (event) => {
   if (event.target.classList?.contains('ai-modal-backdrop')) {
     state.showAiConfig = false
@@ -1196,7 +1340,37 @@ document.addEventListener('click', (event) => {
 })
 
 document.addEventListener('mousedown', (event) => {
+  if (state.codeSelection && !teacherRoot.contains(event.target)) {
+    if (!event.target.closest?.('.ref-code')) {
+      if (state.teacherOpen) closeCodeTeacherBubble()
+      else clearCodeTeacher()
+    }
+  }
   if (event.target.closest?.('.completion-item')) event.preventDefault()
+})
+
+document.addEventListener('mouseup', (event) => {
+  if (teacherRoot.contains(event.target)) return
+  window.setTimeout(() => captureCodeSelection(), 0)
+})
+
+document.addEventListener('keyup', () => {
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed) window.setTimeout(() => captureCodeSelection(), 0)
+})
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !state.codeSelection) return
+  if (state.teacherOpen) closeCodeTeacherBubble()
+  else clearCodeTeacher()
+})
+
+app.addEventListener('scroll', () => {
+  if (state.codeSelection && !state.teacherLoading) clearCodeTeacher()
+}, { passive: true })
+
+window.addEventListener('resize', () => {
+  if (state.codeSelection) clearCodeTeacher()
 })
 
 document.addEventListener('input', (event) => {

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { LeetCodeMcpClient } from './mcp'
@@ -11,7 +11,8 @@ import type {
   RunCaseResult,
   RunResult,
   TutorConfig,
-  TutorResponse
+  TutorResponse,
+  TutorSelectionResponse
 } from './protocol'
 import type { CatalogItem, LearningMaterial, ProblemMetadata } from './types'
 
@@ -19,6 +20,7 @@ const SECRET_KEY = 'leetcode.session.v1'
 const TUTOR_CONFIG_KEY = 'ai.tutor.config.v1'
 const TUTOR_API_KEY_SECRET = 'ai.tutor.apiKey.v1'
 const TUTOR_PROMPT_VERSION = '3'
+const SELECTION_PROMPT_VERSION = 'selection-v1'
 const GRAPHQL_URL = 'https://leetcode.cn/graphql/'
 const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
 const ONLINE_RUN_TIMEOUT_MS = 108_000
@@ -834,6 +836,71 @@ async function generateTutorMaterial(orca: OrcaWorkerApi, slug: string): Promise
   return { configured: true, material, model: config.model, cached: false }
 }
 
+export function parseSelectionExplanation(content: string): string {
+  let text = stripOuterFence(content)
+  if (!text.startsWith('{')) {
+    const start = text.indexOf('{')
+    const end = text.lastIndexOf('}')
+    if (start >= 0 && end > start) text = text.slice(start, end + 1)
+  }
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    throw new Error('AI 老师返回内容不是有效 JSON')
+  }
+  const explanation = String(parsed.explanation || '').trim()
+  if (explanation.length < 20) throw new Error('AI 老师没有返回有效的代码段讲解')
+  return explanation
+}
+
+async function explainSelectedCode(
+  orca: OrcaWorkerApi,
+  input: { slug: string; selectedCode: string; contextCode: string; language: Language }
+): Promise<TutorSelectionResponse> {
+  const status = await readTutorConfig(orca)
+  if (!status.configured) throw new Error('请先配置 AI 导师')
+  const selectedCode = input.selectedCode.trim().slice(0, 5000)
+  const contextCode = input.contextCode.trim().slice(0, 14_000)
+  if (!selectedCode) throw new Error('请先选择一段代码')
+  const stored = await orca.storage.get(TUTOR_CONFIG_KEY)
+  const config = stored && typeof stored === 'object' && !Array.isArray(stored)
+    ? (stored as unknown as StoredTutorConfig)
+    : { provider: 'deepseek' as const, ...TUTOR_PRESETS.deepseek }
+  const apiKey = (await orca.secrets.get(TUTOR_API_KEY_SECRET)) || ''
+  const digest = createHash('sha256')
+    .update(`${SELECTION_PROMPT_VERSION}\n${config.model}\n${input.slug}\n${selectedCode}`)
+    .digest('hex')
+    .slice(0, 28)
+  const cacheKey = `ai.selection.v1.${input.slug}.${encodeURIComponent(config.model)}.${digest}`
+  const cached = await orca.storage.get(cacheKey)
+  if (typeof cached === 'string' && cached.trim()) {
+    return { explanation: cached, model: config.model, cached: true }
+  }
+
+  const response = await chatCompletion(config, apiKey, [
+    {
+      role: 'system',
+      content: `你是一位会用生活画面讲代码的老师。只解释用户选中的这一小段代码，不重讲整道题，不生成或修改完整答案，也不要把代码逐行翻译。
+
+硬要求：
+1. 全文 150～300 个中文字符，最多 380 字；最多三段，每段一两句。
+2. 第一句直接说这段代码此刻在做什么。
+3. 必须用一个贴切的生活化小故事或画面说明为什么这样做；不要堆术语。
+4. 最后用 \`> **关键理解：……**\` 点出这一小段真正重要的原因或容易错的地方。
+5. 可以加粗 1～2 个关键词；不要标题、长列表、复杂度分析或无关背景。
+6. 只返回 JSON：{"explanation":"简短 Markdown 讲解"}。`
+    },
+    {
+      role: 'user',
+      content: `题目：${input.slug}\n语言：${input.language === 'python' ? 'Python 3' : 'JavaScript'}\n\n选中的代码：\n${selectedCode}\n\n它所在的完整答案：\n${contextCode}`
+    }
+  ])
+  const explanation = parseSelectionExplanation(response)
+  await orca.storage.set(cacheKey, explanation)
+  return { explanation, model: config.model, cached: false }
+}
+
 async function problemDetail(orca: OrcaWorkerApi, slug: string): Promise<ProblemDetail> {
   const cached = problemCache.get(slug)
   if (cached) return cached
@@ -1042,6 +1109,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('tutor.config.save', async (input) => jsonValue(await saveTutorConfig(orca, input)))
 
   orca.panels.handle('tutor.get', async ({ slug }) => jsonValue(await generateTutorMaterial(orca, slug)))
+
+  orca.panels.handle('tutor.explainSelection', async (input) => jsonValue(await explainSelectedCode(orca, input)))
 
   orca.panels.handle('practice.run', async (input) => runOnline(orca, input, 'run'))
 
