@@ -586,10 +586,26 @@ function tutorPendingHtml(detail, compact = false) {
   return compact ? '' : `<div class="card ai-tutor-loading"><span class="ai-orbit" aria-hidden="true"></span><div><strong>准备生成…</strong></div></div>`
 }
 
+function renderTutorExplanation(markdown) {
+  const matches = [...markdown.matchAll(/^##\s+(.+)$/gm)]
+  if (!matches.length) return `<section class="ai-tutor-content card"><article class="markdown">${renderMarkdown(markdown)}</article></section>`
+  const sections = matches.map((match, index) => {
+    const start = (match.index || 0) + match[0].length
+    const end = index + 1 < matches.length ? matches[index + 1].index || markdown.length : markdown.length
+    const title = match[1].trim()
+    const kind = /小例子/.test(title) ? 'example' : /复杂度/.test(title) ? 'complexity' : /画面/.test(title) ? 'picture' : /最优/.test(title) ? 'why' : 'idea'
+    return `<section class="tutor-section tutor-section-${kind}">
+      <header class="tutor-section-head"><span class="tutor-section-index">${String(index + 1).padStart(2, '0')}</span><h3>${escapeHtml(title)}</h3>${kind === 'example' ? '<span class="tutor-visual-tag">VISUAL WALKTHROUGH</span>' : ''}<i aria-hidden="true"></i></header>
+      <div class="markdown tutor-section-body">${renderMarkdown(markdown.slice(start, end).trim())}</div>
+    </section>`
+  }).join('')
+  return `<div class="ai-tutor-content card"><div class="tutor-sections">${sections}</div></div>`
+}
+
 function ideaHtml(detail) {
   if (!detail.learning.explanation) return tutorPendingHtml(detail)
   return `${tutorBanner(detail)}
-    <section class="card ai-tutor-content"><article class="markdown">${renderMarkdown(detail.learning.explanation)}</article></section>`
+    ${renderTutorExplanation(detail.learning.explanation)}`
 }
 
 function solutionHtml(detail) {

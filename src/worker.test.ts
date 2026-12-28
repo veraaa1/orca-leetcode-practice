@@ -167,8 +167,10 @@ test('extracts the requested language and a code-free explanation from online ar
 })
 
 test('parses the AI tutor JSON and strips code fences', () => {
-  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /600～1000/)
+  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /700～1100/)
   assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /生活场景、游戏画面或位置图/)
+  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /禁止只用普通项目符号列表/)
+  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /关键理解/)
   assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /不要复用内容/)
   const parsed = workerModule.parseTutorResponse(
     JSON.stringify({
