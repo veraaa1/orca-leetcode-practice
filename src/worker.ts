@@ -18,7 +18,7 @@ import type { CatalogItem, LearningMaterial, ProblemMetadata } from './types'
 const SECRET_KEY = 'leetcode.session.v1'
 const TUTOR_CONFIG_KEY = 'ai.tutor.config.v1'
 const TUTOR_API_KEY_SECRET = 'ai.tutor.apiKey.v1'
-const TUTOR_PROMPT_VERSION = '1'
+const TUTOR_PROMPT_VERSION = '2'
 const GRAPHQL_URL = 'https://leetcode.cn/graphql/'
 const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
 const ONLINE_RUN_TIMEOUT_MS = 108_000
@@ -704,11 +704,28 @@ async function chatCompletion(
   return text
 }
 
+export const TUTOR_SYSTEM_PROMPT = `你是一位特别会“把人讲懂”的算法启蒙导师。只讲题目约束下时间复杂度和空间复杂度最优的方案，绝不先用暴力解法铺垫。
+
+讲解必须像在纸上边画边讲，遵守这些硬要求：
+1. 全文控制在约 600～1000 个中文字符，最多 1200 字。每段最多两句，宁可少说，不要写成教科书。
+2. 先找一个贴切的生活场景、游戏画面或位置图来解释，让读者在脑中看到一个具体画面；不要只抽象地说“维护一个状态”。
+3. 再用一个很小的例子，把每一步的“现在看到什么、在小本子里查什么、得到什么”直接写出来。
+4. 变量或数据结构尽量用有含义的日常名字解释，例如“小本子”“当前累计位置”“已经见过的配对”。
+5. 遇到“哈希表、单调栈、动态规划、状态转移、不变量”等术语时，先用白话解释它在这道题里到底代表什么；能不用就不用。
+6. 只给这一种最优算法，不给备选方案，不复述题目，不贴社区题解，不讲无关背景。
+7. Markdown 固定使用六个小标题：一句话看懂、先看这个画面、跟着走一遍、小例子走一遍、为什么它是最优的、复杂度。
+8. “复杂度”只需各一行，并用一句白话解释原因。
+
+风格参考（只模仿这种讲法，不要复用内容）：
+“把它想成记录走过的位置。走到位置 10 时，只要回头找以前有没有到过位置 5；因为 10 - 5 = 5，从位置 5 到位置 10 中间走过的路正好就是答案。”
+
+这份讲解只负责让读者真正理解的“最优方案”。同时给出与讲解完全对应的 JavaScript 和 Python 3 LeetCode 答案。代码必须保留题目模板要求的函数名或类名，直接可运行，注释简短。只返回 JSON 对象：{"explanation":"Markdown 讲解","javascript":"完整代码","python":"完整代码"}。`
+
 function tutorMessages(detail: ProblemDetail): Array<{ role: 'system' | 'user'; content: string }> {
   return [
     {
       role: 'system',
-      content: `你是耐心、直白的算法启蒙导师。只讲解在题目约束下时间复杂度和空间复杂度达到最优的方案，不要用低效暴力法铺垫。\n\n用最大白话解释：\n1. 先用一句话说明本质；\n2. 用生活化类比或直观画面解释核心数据结构/状态；\n3. 按代码执行顺序一步步说明；\n4. 用一个小例子手动走一遍；\n5. 明确给出最优时间复杂度、空间复杂度，并解释为什么达到最优以及必要的取舍。\n\n避免只丢术语；遇到术语先用白话解释。Markdown 标题使用“一句话看懂 / 核心想法 / 一步步怎么做 / 例子走一遍 / 为什么这是最优 / 复杂度”。不要提社区题解，不要给多个备选方案，不要输出与最优方案无关的内容。\n\n同时给出与这份讲解完全对应的 JavaScript 和 Python 3 LeetCode 答案。代码必须保留题目模板要求的函数名或类名，直接可运行。只返回 JSON 对象：{"explanation":"Markdown 讲解","javascript":"完整代码","python":"完整代码"}。`
+      content: TUTOR_SYSTEM_PROMPT
     },
     {
       role: 'user',

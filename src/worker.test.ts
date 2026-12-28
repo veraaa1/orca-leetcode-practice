@@ -167,6 +167,9 @@ test('extracts the requested language and a code-free explanation from online ar
 })
 
 test('parses the AI tutor JSON and strips code fences', () => {
+  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /600～1000/)
+  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /生活场景、游戏画面或位置图/)
+  assert.match(workerModule.TUTOR_SYSTEM_PROMPT, /不要复用内容/)
   const parsed = workerModule.parseTutorResponse(
     JSON.stringify({
       explanation: '## 一句话看懂\n\n用累计和查看以前是否出现过目标差值，这样每个元素只处理一次。\n\n## 核心想法\n\n用一个哈希表记住以前走到哪里、各到过多少次。每次先查再记录，因此重复位置也会被正确统计。',
