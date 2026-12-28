@@ -579,10 +579,6 @@ function statementHtml(detail) {
   </section>`
 }
 
-function tutorBanner(detail, subtitle = '只用白话讲清最优方案') {
-  return `<section class="ai-tutor-banner"><span class="ai-tutor-glyph" aria-hidden="true"><i></i></span><div><div class="eyebrow">AI MENTOR // OPTIMAL</div><strong>${escapeHtml(subtitle)}</strong></div><span class="ai-tutor-model">${escapeHtml(detail.learning.model || state.tutorConfig.model || 'AI')}</span></section>`
-}
-
 function tutorPendingHtml(detail, compact = false) {
   if (state.tutorLoading === detail.slug) {
     return `<div class="card ai-tutor-loading"><span class="ai-orbit" aria-hidden="true"></span><div><strong>AI 导师正在备课</strong><span>正在寻找最优算法、组织白话讲解并校验答案…</span></div></div>`
@@ -860,8 +856,7 @@ function clearCodeTeacher() {
 
 function ideaHtml(detail) {
   if (!detail.learning.explanation) return tutorPendingHtml(detail)
-  return `${tutorBanner(detail)}
-    ${renderTutorExplanation(detail.learning.explanation)}`
+  return renderTutorExplanation(detail.learning.explanation)
 }
 
 function solutionHtml(detail) {
@@ -871,8 +866,7 @@ function solutionHtml(detail) {
     ? 'AI 导师生成 · 力扣自动校验暂时限流，请先点击“在线运行”验证'
     : 'AI 导师生成 · 已通过力扣公开样例自动校验'
   if (!code) return tutorPendingHtml(detail)
-  return `${tutorBanner(detail, '与白话思路一致的最优答案')}
-    <section class="card ai-tutor-content">
+  return `<section class="card ai-tutor-content">
       <div class="ref-toolbar" style="margin-bottom:9px">
         <select id="reference-language" class="select" aria-label="参考代码语言" style="max-width:150px"><option value="javascript"${language === 'javascript' ? ' selected' : ''}>JavaScript</option><option value="python"${language === 'python' ? ' selected' : ''}>Python 3</option></select>
         <button type="button" class="btn btn-secondary btn-sm" data-action="copy-reference">复制代码</button>

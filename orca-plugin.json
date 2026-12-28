@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "leetcode-practice",
   "name": "LeetCode Practice",
-  "version": "2.4.2",
+  "version": "2.4.3",
   "description": "Sign in to LeetCode and practice the online Hot 100 with official run/submit results, online solutions, and a highlighted code editor.",
   "engines": {
     "orca": ">=1.4.246"
