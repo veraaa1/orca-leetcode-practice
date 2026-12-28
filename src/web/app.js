@@ -595,6 +595,9 @@ function ideaHtml(detail) {
 function solutionHtml(detail) {
   const language = state.referenceLanguage
   const code = language === 'python' ? detail.learning.python : detail.learning.javascript
+  const validationText = detail.learning.validation === 'unavailable'
+    ? 'AI 导师生成 · 力扣自动校验暂时限流，请先点击“在线运行”验证'
+    : 'AI 导师生成 · 已通过力扣公开样例自动校验'
   if (!code) return tutorPendingHtml(detail)
   return `${tutorBanner(detail, '与白话思路一致的最优答案')}
     <section class="card ai-tutor-content">
@@ -603,7 +606,7 @@ function solutionHtml(detail) {
         <button type="button" class="btn btn-secondary btn-sm" data-action="copy-reference">复制代码</button>
       </div>
       <pre class="ref-code" tabindex="0" aria-label="${escapeHtml(languageLabel(language))} AI 导师答案"><code>${highlightCode(code, language)}</code></pre>
-      <div class="row row-between row-wrap small muted" style="margin-top:10px"><span>AI 导师生成 · 已通过力扣公开样例自动校验</span><span>${escapeHtml(detail.learning.model || state.tutorConfig.model || '')}</span></div>
+      <div class="row row-between row-wrap small muted" style="margin-top:10px"><span>${escapeHtml(validationText)}</span><span>${escapeHtml(detail.learning.model || state.tutorConfig.model || '')}</span></div>
     </section>`
 }
 

@@ -722,7 +722,7 @@ async function validateTutorCode(
   slug: string,
   language: 'javascript' | 'python3',
   code: string
-): Promise<{ passed: boolean; message: string }> {
+): Promise<{ passed: boolean; unavailable?: boolean; message: string }> {
   try {
     const payload = await client.callTool('run_code', {
       titleSlug: slug,
@@ -734,7 +734,9 @@ async function validateTutorCode(
     const result = normalizeOnlineResult(payload, 'run')
     return { passed: result.passed, message: result.message || result.status || '未通过' }
   } catch (error) {
-    return { passed: false, message: errorText(error) }
+    const message = errorText(error)
+    const unavailable = /\b429\b|rate.?limit|timed? out|timeout|fetch failed|ECONN|not authenticated|HTTP 5\d\d/i.test(message)
+    return { passed: false, unavailable, message }
   }
 }
 
@@ -760,35 +762,52 @@ async function generateTutorMaterial(orca: OrcaWorkerApi, slug: string): Promise
   const first = await chatCompletion(config, apiKey, messages)
   let generated = parseTutorResponse(first)
   const client = await mcpFor(orca)
-  const [jsCheck, pyCheck] = await Promise.all([
-    validateTutorCode(client, slug, 'javascript', generated.javascript),
-    validateTutorCode(client, slug, 'python3', generated.python)
-  ])
+  const validateBoth = async (candidate: GeneratedTutor) => {
+    const javascript = await validateTutorCode(client, slug, 'javascript', candidate.javascript)
+    if (javascript.unavailable) {
+      return {
+        javascript,
+        python: { passed: false, unavailable: true, message: '力扣校验限流，已跳过第二次校验' }
+      }
+    }
+    const python = await validateTutorCode(client, slug, 'python3', candidate.python)
+    return { javascript, python }
+  }
+  const failedMessages = (checks: Awaited<ReturnType<typeof validateBoth>>): string[] => {
+    const messages: string[] = []
+    if (!checks.javascript.passed && !checks.javascript.unavailable) {
+      messages.push(`JavaScript=${checks.javascript.message}`)
+    }
+    if (!checks.python.passed && !checks.python.unavailable) {
+      messages.push(`Python=${checks.python.message}`)
+    }
+    return messages
+  }
+  let checks = await validateBoth(generated)
+  let failures = failedMessages(checks)
 
-  if (!jsCheck.passed || !pyCheck.passed) {
+  if (failures.length) {
     const repair = await chatCompletion(config, apiKey, [
       ...messages,
       { role: 'assistant', content: first },
       {
         role: 'user',
-        content: `力扣公开样例自动校验失败：JavaScript=${jsCheck.message}；Python=${pyCheck.message}。请修正代码并重新返回完整 JSON，explanation 也必须与修正后的最优方案一致，不要只返回补丁。`
+        content: `力扣公开样例自动校验失败：${failures.join('；')}。请修正代码并重新返回完整 JSON，explanation 也必须与修正后的最优方案一致，不要只返回补丁。`
       }
     ])
     generated = parseTutorResponse(repair)
-    const [fixedJs, fixedPy] = await Promise.all([
-      validateTutorCode(client, slug, 'javascript', generated.javascript),
-      validateTutorCode(client, slug, 'python3', generated.python)
-    ])
-    if (!fixedJs.passed || !fixedPy.passed) {
-      throw new Error(`AI 导师答案仍未通过力扣公开样例：JavaScript=${fixedJs.message}；Python=${fixedPy.message}`)
-    }
+    checks = await validateBoth(generated)
+    failures = failedMessages(checks)
+    if (failures.length) throw new Error(`AI 导师答案仍未通过力扣公开样例：${failures.join('；')}`)
   }
+  const validationUnavailable = checks.javascript.unavailable || checks.python.unavailable
 
   const material: LearningMaterial = {
     ...generated,
     source: '',
     origin: 'ai-tutor',
-    model: config.model
+    model: config.model,
+    validation: validationUnavailable ? 'unavailable' : 'passed'
   }
   await orca.storage.set(
     cacheKey,

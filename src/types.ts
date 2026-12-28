@@ -38,4 +38,5 @@ export interface LearningMaterial {
   source: string
   origin?: 'ai-tutor' | 'leetcode'
   model?: string
+  validation?: 'passed' | 'unavailable'
 }
