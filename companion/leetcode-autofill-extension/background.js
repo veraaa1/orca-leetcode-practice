@@ -1,5 +1,9 @@
 const CONNECT_KEY = 'orcaPendingConnection'
 const CONNECT_TTL_MS = 120_000
+const AUTOFILL_KEY = 'orcaPendingAutofill'
+const AUTOFILL_TTL_MS = 120_000
+const AUTOFILL_MAX_CODE_LENGTH = 200_000
+const AUTOFILL_LANGUAGES = new Set(['javascript', 'python3'])
 const activeTokens = new Set()
 
 async function readPending() {
@@ -96,10 +100,77 @@ async function acceptConnection(tabId, token, port) {
   return true
 }
 
+function normalizeAutofillJob(message) {
+  const slug = typeof message?.slug === 'string' ? message.slug.trim() : ''
+  const language = message?.language
+  const code = message?.code
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 120) return null
+  if (!AUTOFILL_LANGUAGES.has(language)) return null
+  if (typeof code !== 'string' || !code.trim() || code.length > AUTOFILL_MAX_CODE_LENGTH) return null
+  return {
+    slug,
+    language,
+    code,
+    targetUrl: `https://leetcode.cn/problems/${slug}/`,
+    expiresAt: Date.now() + AUTOFILL_TTL_MS
+  }
+}
+
+function setAutofillDebug(value) {
+  return Promise.resolve(chrome.storage.local.set({ orcaAutofillDebug: value })).catch(() => {})
+}
+
+async function acceptAutofill(job) {
+  await chrome.storage.session.set({ [AUTOFILL_KEY]: job })
+  await setAutofillDebug({ stage: 'queued', slug: job.slug, language: job.language, at: Date.now() })
+  return job
+}
+
+async function takeAutofill(slug) {
+  const stored = await chrome.storage.session.get(AUTOFILL_KEY)
+  const pending = stored[AUTOFILL_KEY]
+  if (!pending) return null
+  if (!pending.expiresAt || pending.expiresAt < Date.now()) {
+    await chrome.storage.session.remove(AUTOFILL_KEY)
+    return null
+  }
+  if (!slug || pending.slug !== slug) return null
+  await chrome.storage.session.remove(AUTOFILL_KEY)
+  await setAutofillDebug({ stage: 'claimed', slug: pending.slug, language: pending.language, at: Date.now() })
+  return { slug: pending.slug, language: pending.language, code: pending.code }
+}
+
+async function navigateAutofill(tabId, targetUrl) {
+  try {
+    if (Number.isInteger(tabId) && chrome.tabs?.update) {
+      await chrome.tabs.update(tabId, { url: targetUrl })
+      return true
+    }
+    if (chrome.tabs?.create) {
+      await chrome.tabs.create({ url: targetUrl })
+      return true
+    }
+  } catch {
+    // The bridge page still has the clipboard fallback.
+  }
+  return false
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'ORCA_PING') {
     sendResponse({ alive: true, at: Date.now() })
     return false
+  }
+  if (message?.type === 'ORCA_AUTOFILL_CLAIM') {
+    if (!sender.tab || typeof sender.tab.id !== 'number' || typeof message.slug !== 'string') {
+      sendResponse({ job: null })
+      return false
+    }
+    void takeAutofill(message.slug.trim()).then(
+      (job) => sendResponse({ job }),
+      () => sendResponse({ job: null })
+    )
+    return true
   }
   if (message?.type !== 'ORCA_CONNECT' || !sender.tab || typeof sender.tab.id !== 'number') {
     if (message?.type === 'ORCA_CONNECT') {
@@ -136,7 +207,20 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     sendResponse({ accepted: false, reason })
     return false
   }
-  if (message?.type !== 'ORCA_CONNECT' || !isLocalPage || !Number.isInteger(message.port)) {
+  if (!isLocalPage) return reject('来源不正确')
+  if (message?.type === 'ORCA_AUTOFILL') {
+    const job = normalizeAutofillJob(message)
+    if (!job) return reject('代码同步参数不正确')
+    void acceptAutofill(job).then(
+      () => {
+        sendResponse({ accepted: true })
+        void navigateAutofill(sender.tab?.id, job.targetUrl)
+      },
+      (error) => reject(`后台处理失败：${error.message}`)
+    )
+    return true
+  }
+  if (message?.type !== 'ORCA_CONNECT' || !Number.isInteger(message.port)) {
     return reject('来源或参数不正确')
   }
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(message.token)) {

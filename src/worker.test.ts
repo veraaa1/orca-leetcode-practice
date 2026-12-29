@@ -126,6 +126,59 @@ test('rejects an invalid session before starting an MCP process', async () => {
   }
 })
 
+test('prepares a one-time local autofill bridge without exposing code in the URL or HTML', async () => {
+  const worker = await mountWorker(workerModule, { host: mockHost({ storage: {}, secrets: {} }) })
+  try {
+    const code = 'class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]'
+    const bridge = await worker.request('practice.prepareAutofill', {
+      slug: 'two-sum',
+      language: 'python',
+      code
+    })
+    const bridgeUrl = new URL(bridge.url)
+    const token = bridgeUrl.searchParams.get('token')
+    assert.equal(bridgeUrl.hostname, '127.0.0.1')
+    assert.equal(bridgeUrl.pathname, '/bridge')
+    assert.ok(token)
+    assert.equal(bridgeUrl.toString().includes('class Solution'), false)
+
+    const page = await (await fetch(bridge.url)).text()
+    assert.match(page, /ORCA_AUTOFILL/)
+    assert.match(page, /ddigcjbgpchmojgepinjbiianihnipin/)
+    assert.match(page, /https:\/\/leetcode\.cn\/problems\/two-sum\//)
+    assert.equal(page.includes('class Solution'), false)
+    const inlineScript = /<script>([\s\S]*?)<\/script>/.exec(page)?.[1]
+    assert.ok(inlineScript)
+    let parseError: unknown = null
+    try {
+      new Function(inlineScript)
+    } catch (error) {
+      parseError = error
+    }
+    assert.equal(parseError, null)
+
+    const jobResponse = await fetch(`http://127.0.0.1:${bridgeUrl.port}/job/${token}`)
+    assert.equal(jobResponse.status, 200)
+    assert.deepEqual(await jobResponse.json(), {
+      slug: 'two-sum',
+      language: 'python3',
+      code,
+      targetUrl: 'https://leetcode.cn/problems/two-sum/'
+    })
+
+    await assert.rejects(
+      () => worker.request('practice.prepareAutofill', {
+        slug: '../invalid',
+        language: 'javascript',
+        code: 'const x = 1'
+      }),
+      /题目地址不正确/
+    )
+  } finally {
+    await worker.deactivate()
+  }
+})
+
 test('maps online compile and runtime failures to a displayable submission result', () => {
   const result = workerModule.normalizeOnlineResult(
     {

@@ -48,14 +48,14 @@
 2. 点击「加载已解压的扩展程序」，选择 `companion/leetcode-autofill-extension`。
 3. 在练习页点击「复制代码并去力扣测试」。
 
-扩展只响应带 `#orca-autofill=javascript` 或 `#orca-autofill=python3` 的力扣题目页，读取一次剪贴板并填写 Monaco 编辑器。它不会自动提交。未安装扩展时，代码仍会复制到剪贴板，可以手动粘贴。
+插件会先复制代码，再启动只监听 `127.0.0.1` 的一次性桥接页，把题目、语言和代码直接交给扩展。扩展会把标签页导航到对应力扣题目并写入 Monaco 编辑器，不依赖 URL 标记或页面读取剪贴板。它不会自动提交。未安装扩展时，代码仍已复制到剪贴板，可以手动粘贴。
 
 ## 权限与隐私
 
 - `storage:own`：保存编辑器草稿、面板状态和会话内在线缓存。
 - `secrets:own`：通过 Orca 加密 secrets 保存 `LEETCODE_SESSION`。
 - `trusted-worker`：启动本机 MCP 子进程并通过 stdio 通信。
-- 扩展权限仅涉及 `leetcode.cn` / `leetcode.com` 的题目页、剪贴板和 `leetcode.cn` 会话 Cookie。
+- 扩展权限仅涉及 `leetcode.cn` / `leetcode.com` 的题目页、写入剪贴板（登录兜底）和 `leetcode.cn` 会话 Cookie。自动填入代码通过一次性本机桥接和扩展 session 传递，不写入持久存储。
 
 插件不会自动点击「正式提交」。提交属于有外部副作用的操作，每次都需要在界面中二次确认。
 

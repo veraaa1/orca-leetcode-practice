@@ -1315,20 +1315,26 @@ async function copyAndOpenLeetCode() {
     toast('当前 Orca 不支持打开外部链接')
     return
   }
-  const copying = copyText(code)
+  const copied = await copyText(code).catch(() => false)
   try {
-    const target = new URL(detail.sourceUrl)
-    target.hash = `orca-autofill=${state.practiceLanguage === 'python' ? 'python3' : 'javascript'}`
-    const opened = await orca.shell.openExternal(target.toString())
-    const copied = await copying
+    const bridge = await request('practice.prepareAutofill', {
+      slug: detail.slug,
+      language: state.practiceLanguage,
+      code
+    }, { timeoutMs: 10_000 })
+    const opened = await orca.shell.openExternal(bridge.url)
     if (opened?.opened === false) {
-      toast(copied ? '代码已复制，但未打开力扣页面' : '未打开力扣页面，请手动复制代码')
+      toast(copied ? '代码已复制，但未打开浏览器' : '未打开浏览器，请手动复制代码')
     } else {
-      toast(copied ? `已复制${languageLabel(state.practiceLanguage)}代码，并打开力扣测试页面` : '已打开力扣页面；自动复制失败，请手动复制代码')
+      toast(copied ? `已复制${languageLabel(state.practiceLanguage)}代码，正在同步到力扣` : `正在把${languageLabel(state.practiceLanguage)}代码同步到力扣`)
     }
   } catch (error) {
-    const copied = await copying.catch(() => false)
-    toast(copied ? `代码已复制，但无法打开力扣：${errorMessage(error)}` : `无法打开力扣：${errorMessage(error)}`)
+    try {
+      await orca.shell.openExternal(detail.sourceUrl)
+    } catch {
+      // The clipboard copy is still available even when no browser can be opened.
+    }
+    toast(copied ? `代码已复制，但自动同步通道不可用：${errorMessage(error)}` : `无法自动同步到力扣：${errorMessage(error)}`)
   }
 }
 

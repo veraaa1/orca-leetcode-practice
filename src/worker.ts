@@ -24,7 +24,9 @@ const SELECTION_PROMPT_VERSION = 'selection-v1'
 const GRAPHQL_URL = 'https://leetcode.cn/graphql/'
 const STUDY_PLAN_URL = 'https://leetcode.cn/studyplan/top-100-liked/'
 const ONLINE_RUN_TIMEOUT_MS = 108_000
-const AUTH_EXTENSION_ID = 'ddigcjbgpchmojgepinjbiianihnipin'
+const COMPANION_EXTENSION_ID = 'ddigcjbgpchmojgepinjbiianihnipin'
+const AUTOFILL_TTL_MS = 60_000
+const AUTOFILL_MAX_CODE_LENGTH = 200_000
 
 let activeMcp: { session: string; client: LeetCodeMcpClient } | null = null
 interface PendingAuth {
@@ -37,6 +39,21 @@ interface PendingAuth {
 }
 
 let pendingAuth: PendingAuth | null = null
+interface PendingAutofillJob {
+  slug: string
+  language: 'javascript' | 'python3'
+  code: string
+  targetUrl: string
+}
+interface PendingAutofill {
+  server: Server
+  token: string
+  expiresAt: number
+  timer: NodeJS.Timeout
+  job: PendingAutofillJob
+}
+
+const pendingAutofills = new Map<string, PendingAutofill>()
 let catalogCache: { items: CatalogItem[]; fetchedAt: number } | null = null
 const problemCache = new Map<string, ProblemDetail>()
 const avatarCache = new Map<string, string>()
@@ -330,6 +347,18 @@ function closePendingAuth(): void {
   settlePendingAuth({ signedIn: false, site: 'cn', error: '登录连接已取消' })
 }
 
+function closePendingAutofill(token: string): void {
+  const current = pendingAutofills.get(token)
+  if (!current) return
+  pendingAutofills.delete(token)
+  clearTimeout(current.timer)
+  current.server.close()
+}
+
+function closeAllPendingAutofills(): void {
+  for (const token of [...pendingAutofills.keys()]) closePendingAutofill(token)
+}
+
 function writeJson(res: import('node:http').ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -345,12 +374,115 @@ function authBridgePage(token: string, port: number): string {
 <style>html,body{height:100%;margin:0;background:#0d1016;color:#eef2f7;font:14px system-ui,sans-serif}body{display:grid;place-items:center}.box{text-align:center}.orb{width:64px;height:64px;margin:0 auto 18px;border:1px solid #55627c;border-radius:50%;box-shadow:0 0 34px #315aa955,inset 0 0 18px #315aa966}.orb:after{content:"";display:block;width:18px;height:18px;margin:22px;border-radius:50%;background:#71a7ff;box-shadow:0 0 18px #71a7ff}strong{display:block;margin-bottom:8px;font-size:17px}p{max-width:380px;margin:0;color:#98a6ba;line-height:1.6}</style></head>
 <body><div class="box"><div class="orb"></div><strong id="title">正在连接力扣…</strong><p id="detail">正在把一次性连接标识交给 Orca 浏览器扩展</p></div>
 <script>
-const token=${JSON.stringify(token)},port=${port},extensionId=${JSON.stringify(AUTH_EXTENSION_ID)};
+const token=${JSON.stringify(token)},port=${port},extensionId=${JSON.stringify(COMPANION_EXTENSION_ID)};
 const title=document.getElementById('title'),detail=document.getElementById('detail');
 function missing(message){title.textContent='没有连接到浏览器扩展';detail.textContent=message+'。请重新加载配套扩展后回到 Orca 重试。';void fetch('/extension-missing/'+token,{method:'POST'}).catch(()=>{});}
 if(typeof chrome==='undefined'||!chrome.runtime||!chrome.runtime.sendMessage){missing('当前标签页无法访问扩展接口')}
 else{chrome.runtime.sendMessage(extensionId,{type:'ORCA_PING'},(ping)=>{if(chrome.runtime.lastError||!ping?.alive){missing(chrome.runtime.lastError?.message||'扩展后台没有响应');return}chrome.runtime.sendMessage(extensionId,{type:'ORCA_CONNECT',token,port},(response)=>{if(chrome.runtime.lastError||!response||!response.accepted){missing(chrome.runtime.lastError?.message||response?.reason||'扩展没有接受请求');return}title.textContent='连接已发送到 Orca';detail.textContent='如果没有自动进入力扣登录页，请回到 Orca 查看连接状态。'})})}
 </script></body></html>`
+}
+
+function autofillBridgePage(token: string, targetUrl: string): string {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:"><title>同步代码到力扣</title>
+<style>html,body{height:100%;margin:0;background:#0d1016;color:#eef2f7;font:14px system-ui,sans-serif}body{display:grid;place-items:center}.box{max-width:420px;padding:24px;text-align:center}.orb{width:64px;height:64px;margin:0 auto 18px;border:1px solid #55627c;border-radius:50%;box-shadow:0 0 34px #315aa955,inset 0 0 18px #315aa966}.orb:after{content:"";display:block;width:18px;height:18px;margin:22px;border-radius:50%;background:#71a7ff;box-shadow:0 0 18px #71a7ff}strong{display:block;margin-bottom:8px;font-size:17px}p{margin:0;color:#98a6ba;line-height:1.6}</style></head>
+<body><div class="box"><div class="orb"></div><strong id="title">正在把代码交给浏览器扩展…</strong><p id="detail">请保持这个标签页打开，稍后会自动进入力扣题目页</p></div>
+<script>
+const token=${JSON.stringify(token)},extensionId=${JSON.stringify(COMPANION_EXTENSION_ID)},targetUrl=${JSON.stringify(targetUrl)};
+const title=document.getElementById('title'),detail=document.getElementById('detail');
+let leaving=false,fallbackUrl=targetUrl;
+function fallback(message){if(leaving)return;leaving=true;title.textContent='未能自动填入代码';detail.textContent=message+'。正在打开力扣；如果代码没有自动填入，请按 ⌘V 或 Ctrl+V 粘贴。';if(fallbackUrl)setTimeout(function(){location.replace(fallbackUrl)},1800)}
+fetch('/job/'+encodeURIComponent(token),{cache:'no-store'}).then(function(response){if(!response.ok)throw new Error('同步链接已失效');return response.json()}).then(function(job){
+fallbackUrl=targetUrl+'#orca-autofill='+encodeURIComponent(job.language);
+if(typeof chrome==='undefined'||!chrome.runtime||!chrome.runtime.sendMessage){fallback('当前浏览器没有安装 Orca LeetCode Code Fill 扩展');return}
+chrome.runtime.sendMessage(extensionId,{type:'ORCA_AUTOFILL',slug:job.slug,language:job.language,code:job.code},function(response){
+if(chrome.runtime.lastError||!response||!response.accepted){fallback((chrome.runtime.lastError&&chrome.runtime.lastError.message)||(response&&response.reason)||'扩展没有接收代码');return}
+title.textContent='正在打开力扣并填入代码';detail.textContent='扩展已接收代码，马上切换到题目页面。';
+})
+}).catch(function(error){fallback(error&&error.message?error.message:'代码同步失败')});
+</script></body></html>`
+}
+
+async function prepareAutofill(input: {
+  slug: string
+  language: Language
+  code: string
+}): Promise<{ url: string; expiresAt: number }> {
+  const slug = input.slug.trim()
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 120) {
+    throw new Error('题目地址不正确')
+  }
+  const language = input.language === 'python'
+    ? 'python3'
+    : input.language === 'javascript'
+      ? 'javascript'
+      : ''
+  if (!language) throw new Error('不支持的代码语言')
+  if (typeof input.code !== 'string' || !input.code.trim()) throw new Error('没有可同步的代码')
+  if (input.code.length > AUTOFILL_MAX_CODE_LENGTH) throw new Error('代码过长，无法自动同步到力扣')
+
+  closeAllPendingAutofills()
+  const token = randomBytes(32).toString('base64url')
+  const expiresAt = Date.now() + AUTOFILL_TTL_MS
+  const targetUrl = `https://leetcode.cn/problems/${slug}/`
+  const job: PendingAutofillJob = { slug, language, code: input.code, targetUrl }
+
+  const server = createServer((req, res) => {
+    try {
+      const requestUrl = new URL(req.url || '/', 'http://127.0.0.1')
+      if (req.method !== 'GET') {
+        writeJson(res, 405, { error: 'method not allowed' })
+        return
+      }
+      if (requestUrl.pathname === '/bridge') {
+        if (requestUrl.searchParams.get('token') !== token) {
+          writeJson(res, 404, { error: 'not found' })
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:"
+        })
+        res.end(autofillBridgePage(token, targetUrl))
+        return
+      }
+      if (requestUrl.pathname === `/job/${token}`) {
+        const current = pendingAutofills.get(token)
+        if (!current) {
+          writeJson(res, 410, { error: '同步链接已失效，请回到 Orca 重试' })
+          return
+        }
+        res.setHeader('connection', 'close')
+        writeJson(res, 200, current.job)
+        setImmediate(() => closePendingAutofill(token))
+        return
+      }
+      writeJson(res, 404, { error: 'not found' })
+    } catch (error) {
+      writeJson(res, 400, { error: errorText(error) })
+    }
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') {
+    server.close()
+    throw new Error('无法启动本机代码同步桥接')
+  }
+  const timer = setTimeout(() => closePendingAutofill(token), AUTOFILL_TTL_MS)
+  timer.unref?.()
+  server.unref?.()
+  pendingAutofills.set(token, { server, token, expiresAt, timer, job })
+  return {
+    url: `http://127.0.0.1:${address.port}/bridge?token=${token}`,
+    expiresAt
+  }
 }
 
 async function beginAuth(orca: OrcaWorkerApi): Promise<{ url: string; expiresAt: number }> {
@@ -1116,11 +1248,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('practice.submit', async (input) => runOnline(orca, input, 'submit'))
 
+  orca.panels.handle('practice.prepareAutofill', async (input) => jsonValue(await prepareAutofill(input)))
+
   orca.log('LeetCode Practice 2.0 ready: online catalog, solutions, run, and submit via LeetCode MCP.')
 }
 
 export async function deactivate(): Promise<void> {
   closePendingAuth()
+  closeAllPendingAutofills()
   activeMcp?.client.close()
   activeMcp = null
 }

@@ -124,6 +124,10 @@ declare module 'orca' {
       input: { slug: string; language: Language; code: string }
       output: RunResult
     }
+    'practice.prepareAutofill': {
+      input: { slug: string; language: Language; code: string }
+      output: { url: string; expiresAt: number }
+    }
   }
 
   interface PluginPanelEvents {

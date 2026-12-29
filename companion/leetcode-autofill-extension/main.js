@@ -4,7 +4,7 @@
     python3: ['python3', 'python']
   }
 
-  function waitFor(read, timeout = 15000, interval = 120) {
+  function waitFor(read, timeout = 25000, interval = 120) {
     return new Promise((resolve, reject) => {
       const started = Date.now()
       const check = () => {
@@ -15,7 +15,7 @@
             return
           }
         } catch {
-          // The page can be replacing the editor while its route settles.
+          // LeetCode can be replacing the editor while the route settles.
         }
         if (Date.now() - started >= timeout) {
           reject(new Error('等待力扣编辑器超时'))
@@ -32,59 +32,74 @@
   }
 
   async function selectLanguage(language) {
-    await waitFor(selectorButton)
-    if (selectorButton().dataset.e2eLang === language) return
+    const aliases = LANGUAGE_IDS[language]
+    if (!aliases) throw new Error('不支持的代码语言')
+    const button = await waitFor(selectorButton)
+    if (aliases.includes(button.dataset.e2eLang)) return
 
-    selectorButton().click()
-    const option = await waitFor(() =>
-      Array.from(document.querySelectorAll('[data-e2e-locator="lang-option"]')).find(
-        (element) => element.dataset.e2eLang === language
-      )
+    button.click()
+    const option = await waitFor(
+      () => Array.from(document.querySelectorAll('[data-e2e-locator="lang-option"]')).find(
+        (element) => aliases.includes(element.dataset.e2eLang)
+      ),
+      12000
     )
     option.click()
-    await waitFor(() => selectorButton()?.dataset.e2eLang === language)
+    await waitFor(() => aliases.includes(selectorButton()?.dataset.e2eLang), 12000)
   }
 
-  function findModel(languages) {
-    const models = window.monaco?.editor?.getModels?.() || []
-    return models.find((model) => languages.includes(model.getLanguageId())) || null
+  function isVisibleEditor(editor) {
+    const node = editor?.getDomNode?.()
+    if (!node || !node.isConnected) return false
+    const rect = node.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
   }
 
-  function fillWithCodeMirror(code) {
-    const content = document.querySelector('.cm-content[contenteditable="true"]')
-    if (!content) return false
-    content.focus()
-    document.execCommand('selectAll', false)
-    const inserted = document.execCommand('insertText', false, code)
-    if (!inserted) {
-      const range = document.createRange()
-      range.selectNodeContents(content)
-      const selection = window.getSelection()
-      selection.removeAllRanges()
-      selection.addRange(range)
-      document.execCommand('insertText', false, code)
-    }
-    return true
+  function findEditor(aliases) {
+    const editors = window.monaco?.editor?.getEditors?.() || []
+    return editors.find((editor) => {
+      const model = editor.getModel?.()
+      return Boolean(model) && aliases.includes(model.getLanguageId()) && isVisibleEditor(editor)
+    }) || null
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms))
   }
 
   async function fill({ language, code }) {
-    if (!LANGUAGE_IDS[language]) throw new Error('不支持的代码语言')
+    const aliases = LANGUAGE_IDS[language]
+    if (!aliases) throw new Error('不支持的代码语言')
     if (typeof code !== 'string' || !code.trim()) throw new Error('没有可填充的代码')
 
     await selectLanguage(language)
-    const monacoLanguages = LANGUAGE_IDS[language]
-    let model
-    try {
-      model = await waitFor(() => findModel(monacoLanguages), 10000)
-    } catch (error) {
-      if (fillWithCodeMirror(code)) return true
-      throw error
+    await waitFor(() => findEditor(aliases), 20000)
+    await sleep(300)
+
+    let stableSince = 0
+    const deadline = Date.now() + 7000
+    while (Date.now() < deadline) {
+      const editor = findEditor(aliases)
+      const model = editor?.getModel?.()
+      if (model) {
+        if (model.getValue() !== code) {
+          model.setValue(code)
+          stableSince = 0
+        } else if (stableSince) {
+          if (Date.now() - stableSince >= 1200) {
+            editor.focus()
+            editor.setPosition({ lineNumber: 1, column: 1 })
+            return true
+          }
+        } else {
+          stableSince = Date.now()
+        }
+      } else {
+        stableSince = 0
+      }
+      await sleep(100)
     }
-    model.setValue(code)
-    const editor = window.monaco?.editor?.getEditors?.().find((candidate) => candidate.getModel() === model)
-    editor?.focus()
-    editor?.setPosition({ lineNumber: 1, column: 1 })
-    return true
+    throw new Error('力扣编辑器重置了写入的代码')
   }
 
   window.addEventListener('message', async (event) => {

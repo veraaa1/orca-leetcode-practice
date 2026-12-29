@@ -1,14 +1,14 @@
 ;(() => {
-  const marker = /^#orca-autofill=(javascript|python3)$/.exec(window.location.hash)
-  if (!marker) return
+  const SLUG_PATTERN = /^\/problems\/([^/]+)/
+  const RESULT_TIMEOUT_MS = 80_000
 
-  const language = marker[1]
-  const requestId = `orca-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  let settled = false
-
-  function removeMarker() {
-    if (!window.location.hash.includes('orca-autofill')) return
-    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+  function currentSlug() {
+    try {
+      const match = SLUG_PATTERN.exec(window.location.pathname)
+      return match ? decodeURIComponent(match[1]) : ''
+    } catch {
+      return ''
+    }
   }
 
   function showNotice(message, tone) {
@@ -36,45 +36,59 @@
     window.setTimeout(() => notice.remove(), 5000)
   }
 
-  async function begin() {
-    let code
-    try {
-      code = await navigator.clipboard.readText()
-      if (!code.trim()) throw new Error('剪贴板为空')
-    } catch (error) {
-      removeMarker()
-      showNotice(`Orca 已复制代码，但浏览器未能自动读取剪贴板。请直接按 ${navigator.platform.includes('Mac') ? '⌘V' : 'Ctrl+V'} 粘贴。`, 'error')
-      return
-    }
-
-    const onMessage = (event) => {
-      if (event.source !== window || event.data?.source !== 'orca-leetcode-autofill-result' || event.data.requestId !== requestId) return
-      settled = true
-      window.removeEventListener('message', onMessage)
-      removeMarker()
-      if (event.data.ok) {
-        showNotice(`Orca 已把 ${language === 'python3' ? 'Python' : 'JavaScript'} 代码填入编辑器。请检查后点击“调试”或“提交”。`, 'success')
-      } else {
-        showNotice(`Orca 自动填充失败：${event.data.error || '力扣编辑器结构可能已变化'}。代码仍在剪贴板，可直接粘贴。`, 'error')
+  function requestFill(language, code) {
+    return new Promise((resolve) => {
+      const requestId = 'orca-' + Date.now() + '-' + Math.random().toString(36).slice(2)
+      let settled = false
+      const finish = (payload) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        window.removeEventListener('message', onMessage)
+        resolve(payload)
       }
-    }
-    window.addEventListener('message', onMessage)
-    window.postMessage(
-      {
-        source: 'orca-leetcode-autofill-request',
-        requestId,
-        language,
-        code
-      },
-      window.location.origin
-    )
+      const onMessage = (event) => {
+        if (event.source !== window || event.origin !== window.location.origin) return
+        if (event.data?.source !== 'orca-leetcode-autofill-result' || event.data.requestId !== requestId) return
+        finish({ ok: Boolean(event.data.ok), error: String(event.data.error || '') })
+      }
+      const timer = window.setTimeout(() => finish({ ok: false, error: '力扣编辑器加载超时' }), RESULT_TIMEOUT_MS)
+      window.addEventListener('message', onMessage)
+      window.postMessage(
+        { source: 'orca-leetcode-autofill-request', requestId, language, code },
+        window.location.origin
+      )
+    })
+  }
 
-    window.setTimeout(() => {
-      if (settled) return
-      window.removeEventListener('message', onMessage)
-      removeMarker()
-      showNotice('Orca 没有等到力扣编辑器就绪。代码仍在剪贴板，可直接粘贴。', 'error')
-    }, 18000)
+  async function claimJob(slug) {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return null
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'ORCA_AUTOFILL_CLAIM', slug })
+      return response?.job || null
+    } catch {
+      return null
+    }
+  }
+
+  async function begin() {
+    const slug = currentSlug()
+    if (!slug) return
+    const job = await claimJob(slug)
+    if (!job || typeof job.code !== 'string' || !job.code.trim()) return
+
+    const result = await requestFill(job.language, job.code)
+    if (result.ok) {
+      showNotice(
+        'Orca 已把 ' + (job.language === 'python3' ? 'Python' : 'JavaScript') + ' 代码填入编辑器。请检查后点击“调试”或“提交”。',
+        'success'
+      )
+    } else {
+      showNotice(
+        'Orca 自动填充失败：' + (result.error || '力扣编辑器结构可能已变化') + '。代码仍在剪贴板，可直接粘贴。',
+        'error'
+      )
+    }
   }
 
   if (document.readyState === 'loading') {

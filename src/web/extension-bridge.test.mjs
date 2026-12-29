@@ -66,3 +66,81 @@ test('the extension reports connection stages and forwards the browser session',
     globalThis.fetch = previousFetch
   }
 })
+
+test('the extension queues code locally and claims it once on the matching problem page', async () => {
+  const memory = {}
+  const local = {}
+  const messageListeners = []
+  const externalMessageListeners = []
+  const updates = []
+  const previousChrome = globalThis.chrome
+  globalThis.chrome = {
+    storage: {
+      local: {
+        set: async (values) => Object.assign(local, values)
+      },
+      session: {
+        get: async (key) => ({ [key]: memory[key] }),
+        set: async (values) => Object.assign(memory, values),
+        remove: async (key) => delete memory[key]
+      }
+    },
+    runtime: {
+      onMessage: { addListener: (listener) => messageListeners.push(listener) },
+      onMessageExternal: { addListener: (listener) => externalMessageListeners.push(listener) },
+      onStartup: { addListener: () => {} }
+    },
+    cookies: {
+      get: async () => null,
+      onChanged: { addListener: () => {} }
+    },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      query: async () => [],
+      update: async (id, value) => {
+        updates.push({ id, value })
+      },
+      create: async () => {}
+    }
+  }
+  try {
+    await import(`../../companion/leetcode-autofill-extension/background.js?autofill=${Date.now()}`)
+    const code = 'class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]'
+    const accepted = await new Promise((resolve) =>
+      externalMessageListeners[0](
+        { type: 'ORCA_AUTOFILL', slug: 'two-sum', language: 'python3', code },
+        { url: 'http://127.0.0.1:43210/bridge?token=test', tab: { id: 7 } },
+        resolve
+      )
+    )
+    assert.deepEqual(accepted, { accepted: true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(updates, [{ id: 7, value: { url: 'https://leetcode.cn/problems/two-sum/' } }])
+    assert.equal(memory.orcaPendingAutofill.code, code)
+    assert.equal(JSON.stringify(local.orcaAutofillDebug).includes(code), false)
+
+    const wrongPage = await new Promise((resolve) =>
+      messageListeners[0](
+        { type: 'ORCA_AUTOFILL_CLAIM', slug: 'maximum-subarray' },
+        { tab: { id: 7 } },
+        resolve
+      )
+    )
+    assert.deepEqual(wrongPage, { job: null })
+    assert.equal(memory.orcaPendingAutofill.code, code)
+
+    const claimed = await new Promise((resolve) =>
+      messageListeners[0](
+        { type: 'ORCA_AUTOFILL_CLAIM', slug: 'two-sum' },
+        { tab: { id: 7 } },
+        resolve
+      )
+    )
+    assert.deepEqual(claimed, {
+      job: { slug: 'two-sum', language: 'python3', code }
+    })
+    assert.equal(memory.orcaPendingAutofill, undefined)
+  } finally {
+    globalThis.chrome = previousChrome
+  }
+})
